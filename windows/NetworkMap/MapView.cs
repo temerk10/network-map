@@ -179,7 +179,7 @@ public sealed partial class MapView : Canvas
     void UpdateNode(Node node, Device device)
     {
         node.Device = device;
-        node.Label.Text = Look.ShortLabel(device, 32);
+        node.Label.Text = Look.ShortLabel(device, 28);
         node.Note.Text = Look.Short(device.Note, 34);
         var picked = chosen != null && (chosen.Device == device.Id || chosen.Peer == device.Id);
         node.Button.Background = Theme("SolidBackgroundFillColorQuarternaryBrush");

@@ -131,7 +131,7 @@ function updateDevice(node, data) {
   node.group.setAttribute("class", "device " + data.kind
     + (chosen && (chosen.device === data.id || chosen.peer === data.id) ? " chosen" : ""));
   node.group.setAttribute("aria-label", [data.label, data.note, data.warning && "has a warning"].filter(Boolean).join(", "));
-  node.label.textContent = shortLabel(data, 32);
+  node.label.textContent = shortLabel(data, 28);
   node.badge.setAttribute("class", data.warning === 2 ? "badge high" : "badge");
   node.badge.setAttribute("visibility", data.warning ? "visible" : "hidden");
   node.note.textContent = short(data.note || "", 34);
