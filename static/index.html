@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network map</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Network map</h1>
+  <label for="interface" class="hidden-label">Network card</label>
+  <select id="interface"></select>
+  <button id="start" class="main">Start</button>
+  <button id="stop" hidden>Stop</button>
+  <span class="gap"></span>
+  <button id="sample">Try the sample</button>
+  <button id="open">Open capture</button>
+  <input type="file" id="file" accept=".pcap,.pcapng,.cap" hidden>
+  <button id="save" disabled>Save capture</button>
+</header>
+
+<p id="status" role="status"></p>
+<p id="error" role="alert" hidden></p>
+
+<main>
+  <section id="map" aria-label="Map of devices">
+    <svg id="drawing" role="group" aria-label="Devices and the traffic between them"></svg>
+    <div id="empty">
+      <h2>See who is talking on your network</h2>
+      <p id="empty-text">Choose a network card and press Start, open a saved capture, or try the invented sample.</p>
+    </div>
+    <ul id="legend" aria-label="Line colors"></ul>
+    <p id="hidden-count"></p>
+    <div id="tip" hidden></div>
+  </section>
+
+  <section id="packets" aria-label="Packet list">
+    <div class="bar">
+      <label for="filter" class="hidden-label">Filter packets</label>
+      <input id="filter" type="search" placeholder="Filter: dns, 192.168.1.5, port:443, -arp" autocomplete="off" spellcheck="false">
+      <button id="chosen" hidden title="Show all packets again"></button>
+      <span class="gap"></span>
+      <label><input type="checkbox" id="follow" checked> Follow new packets</label>
+    </div>
+    <div id="scroll">
+      <button id="earlier" hidden>Load earlier packets</button>
+      <table>
+        <thead><tr><th class="number">No.</th><th class="number">Time (s)</th><th>From</th><th>To</th><th>Protocol</th><th class="number">Bytes</th><th>What it does</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <aside id="details" aria-label="Details">
+    <p class="muted">Click a device, a line or a packet to see its details.</p>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

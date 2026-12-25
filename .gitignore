@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# Captures show real devices and traffic, so keep them out of the repository.
+*.pcap
+*.pcapng
+*.cap
