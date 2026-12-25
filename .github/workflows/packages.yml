@@ -1,0 +1,70 @@
+# Tests both versions and builds both packages. On main, it also puts them on the Releases
+# page when the version in windows/NetworkMap/NetworkMap.csproj is a new one.
+name: Packages
+on:
+  push:
+    branches: ["**"]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: python3 -m unittest discover tests
+      - name: Compare the Windows engine with the Linux one
+        run: python3 windows/compare_engines.py
+      - name: Package
+        run: ./make_linux_package.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: dotnet publish windows/NetworkMap -c Release -o out
+      - name: Try the app
+        run: pwsh windows/test_app.ps1 -Exe out/NetworkMap.exe -Shots shots -Capture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-pictures
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/NetworkMap.exe
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' windows/NetworkMap/NetworkMap.csproj)
+          if gh release view "v$version" >/dev/null 2>&1; then
+              echo "Version $version is already on the Releases page."
+              exit
+          fi
+          gh release create "v$version" --target "$GITHUB_SHA" --title "Network map $version" \
+              --notes "**Windows:** NetworkMap.exe. **Linux:** network-map-linux.zip. The README says how to start them." \
+              packages/windows/NetworkMap.exe packages/linux/network-map-linux.zip
