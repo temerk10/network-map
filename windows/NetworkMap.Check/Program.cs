@@ -1,5 +1,5 @@
 // Prints what the Windows engine makes of capture files, for compare_engines.py.
-// Usage: NetworkMap.Check MANIFEST.json   (a list of {file, own, speed, filters})
+// Usage: NetworkMap.Check MANIFEST.json   (a list of {file, own, speed, filters, looked_up})
 using System.Text.Json;
 using NetworkMap.Core;
 
@@ -10,6 +10,7 @@ foreach (var item in manifest.RootElement.EnumerateArray())
     var network = new Network();
     var own = item.GetProperty("own").EnumerateArray().Select(o => o.GetString()!).ToList();
     network.Reset(own, own.Count > 0 ? "me" : "", item.GetProperty("speed").GetDouble());
+    foreach (var name in item.GetProperty("looked_up").EnumerateObject()) network.SetLookedUp(name.Name, name.Value.GetString()!);
     var path = item.GetProperty("file").GetString()!;
     string? error = null;
     try
@@ -47,7 +48,7 @@ Console.WriteLine(JsonSerializer.Serialize(results));
 static object ShowMap(Map map) => new
 {
     devices = map.Devices.OrderBy(d => d.Id, StringComparer.Ordinal).Select(d => new object?[]
-        { d.Id, d.Kind.ToString().ToLowerInvariant(), d.Mac, d.Gateway, d.Label, d.Note, d.Addresses.Take(8), d.Names, d.Sent, d.Received, d.Packets, d.Warning }),
+        { d.Id, d.Kind.ToString().ToLowerInvariant(), d.Mac, d.Gateway, d.Label, d.Note, d.Addresses.Take(8), d.Names, d.Sent, d.Received, d.Packets, d.Warning, d.IsLookedUp }),
     links = map.Links.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => new object?[]
         { l.A, l.B, l.Via, l.Bytes, l.Packets, l.Group, l.TopProtocols }),
     hidden = new[] { map.HiddenLocal, map.HiddenRemote },
@@ -67,7 +68,7 @@ static object ShowPacket(RawPacket raw)
     return new object?[]
     {
         p.Source, p.Target, p.TargetShown, p.SourceMac, p.TargetMac, p.SourcePort, p.TargetPort, p.Protocol, p.Info,
-        p.Names.Select(n => new[] { n.Key, n.Name }), p.Size, p.ClearLogin,
+        p.Names.Select(n => new[] { n.Key, n.Name }), p.Reverse.Select(n => new[] { n.Address, n.Name }), p.Size, p.ClearLogin,
         p.Layers!.Select(l => new object[] { l.Title, l.Fields.Select(f => new[] { f.Name, f.Value }) }),
     };
 }

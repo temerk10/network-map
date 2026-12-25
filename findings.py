@@ -379,6 +379,8 @@ class Watcher:
 
     def _dns(self, p):
         number, reply, name = p.dns
+        if name.lower().endswith(".arpa"):
+            return  # Address lookups, also our own, are often slow without being a problem.
         if reply:
             asked = self.lookups.pop((p.dst, p.dport, p.src, number), None)
             if asked is not None:
@@ -388,7 +390,7 @@ class Watcher:
         if self.lookups.get(key) is None:
             self.lookups[key]           # Makes room when there are too many.
             self.lookups[key] = p.time
-        if len(name) >= ODD_NAME_LENGTH and not name.endswith(".arpa"):
+        if len(name) >= ODD_NAME_LENGTH:
             domain = ".".join(name.lower().split(".")[-2:])
             odd = self.odd_names[p.src, domain]
             odd.add(p.time, name)

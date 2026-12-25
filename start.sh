@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the network map and open it in the browser.
-# Usage: ./start.sh [CAPTURE_FILE] [--sample] [--no-capture] [--no-browser] [--port NUMBER]
+# Usage: ./start.sh [CAPTURE_FILE] [--sample] [--no-capture] [--no-lookup] [--no-browser] [--port NUMBER]
 set -euo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)

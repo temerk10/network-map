@@ -10,7 +10,7 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // NetworkMap.exe [CAPTURE_FILE] [--sample]
+        // NetworkMap.exe [CAPTURE_FILE] [--sample] [--no-lookup]
         window = new MainWindow([.. Environment.GetCommandLineArgs().Skip(1)]);
         window.Activate();
     }

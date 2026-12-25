@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
 
     readonly Network network = new();
     readonly Source source;
+    readonly Lookup lookup;
     readonly ObservableCollection<Row> rows = [];
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(700) };
     readonly DispatcherTimer typing = new() { Interval = TimeSpan.FromMilliseconds(200) };
@@ -37,6 +38,8 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         source = new Source(network);
+        lookup = new Lookup(network);
+        if (arguments.Contains("--no-lookup")) LookUp.IsChecked = lookup.IsOn = false;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(Bar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "NetworkMap.ico"));
@@ -134,6 +137,12 @@ public sealed partial class MainWindow : Window
         Follow.IsChecked = true;
         await Task.Run(source.StartSample);
         await UpdateAsync();
+    }
+
+    void OnLookUp(object sender, RoutedEventArgs e)
+    {
+        lookup.IsOn = LookUp.IsChecked == true;
+        Refilter();
     }
 
     async void OnOpen(object sender, RoutedEventArgs e)
@@ -268,6 +277,7 @@ public sealed partial class MainWindow : Window
                 ShowChoice();
             }
             map = latest;
+            if (source.Mode != Mode.Sample) lookup.Name(latest.Devices);  // Its addresses are invented.
             AddRows(found.Rows, found.More, restarted || after == 0);
             lastId = Math.Max(newest, found.Rows.LastOrDefault()?.Id ?? 0);
             Map.Update(latest, choice, whole);
@@ -495,6 +505,7 @@ public sealed partial class MainWindow : Window
         facts([
             ("Addresses", string.Join(", ", device.Addresses.Take(8)) + (extra > 0 ? $" and {extra} more" : "")),
             ("MAC", device.Mac),
+            ("Name from", device.IsLookedUp ? "a DNS lookup of the address. It can be the hosting company instead of the site." : null),
             ("Also seen as", string.Join(", ", device.Names.Where(n => n != device.Label))),
             ("Sent", Look.Size(device.Sent)),
             ("Received", Look.Size(device.Received)),

@@ -50,6 +50,7 @@ class Packet:
 
     __slots__ = ("id", "time", "link", "length", "data", "src", "dst", "dst_shown",
                  "src_mac", "dst_mac", "sport", "dport", "proto", "info", "names",
+                 "reverse",
                  "is_arp", "layers", "flags", "seq", "window", "size", "arp_request",
                  "arp_target", "dns", "dhcp_server", "clear_login", "dst_local")
 
@@ -65,6 +66,7 @@ class Packet:
         self.proto = "Unknown"
         self.info = ""
         self.names = []      # (address or MAC, name) pairs learned from this packet.
+        self.reverse = []    # The same, from someone looking up an address.
         self.is_arp = False
         self.layers = [] if detail else None
         # What the checks in findings.py need.
@@ -376,6 +378,19 @@ def _dns_name(data, offset):
     raise ValueError("bad name")
 
 
+def _looked_up_address(name):
+    """Turn 4.3.2.1.in-addr.arpa, or the long ip6.arpa form, back into an address."""
+    parts = name.lower().split(".")
+    try:
+        if parts[-2:] == ["in-addr", "arpa"] and len(parts) == 6:
+            return socket.inet_ntoa(bytes(int(part) for part in parts[3::-1]))
+        if parts[-2:] == ["ip6", "arpa"] and len(parts) == 34:
+            return socket.inet_ntop(socket.AF_INET6, bytes.fromhex("".join(parts[31::-1])))
+    except ValueError:
+        pass
+    return None
+
+
 def _decode_dns(p, data):
     _need(data, 12)
     number, flags, questions, answers = struct.unpack_from("!HHHH", data)
@@ -411,9 +426,9 @@ def _decode_dns(p, data):
             p.names.append((text, asked[0] if asked else name))
         elif kind in (2, 5, 12):
             text = _dns_name(data, offset)[0]
-            parts = name.lower().split(".")
-            if kind == 12 and parts[-2:] == ["in-addr", "arpa"] and len(parts) == 6:
-                p.names.append((".".join(parts[3::-1]), text))
+            address = _looked_up_address(name) if kind == 12 else None
+            if address and text:
+                p.reverse.append((address, text))
         else:
             text = "{} bytes".format(size)
         found.append((name, "{} {}".format(DNS_TYPES.get(kind, kind), text)))

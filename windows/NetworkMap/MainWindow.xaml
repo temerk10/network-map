@@ -44,14 +44,17 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <ComboBox x:Name="Adapters" MinWidth="240" MaxWidth="360" DisplayMemberPath="Label"
+            <ComboBox x:Name="Adapters" MinWidth="200" MaxWidth="320" DisplayMemberPath="Label"
                       AutomationProperties.Name="Network card" DropDownOpened="OnAdaptersOpened" />
             <Button x:Name="StartButton" Grid.Column="1" Content="Start" Style="{ThemeResource AccentButtonStyle}" Click="OnStart" />
             <Button x:Name="StopButton" Grid.Column="1" Content="Stop" Visibility="Collapsed" Click="OnStop" />
-            <Button Grid.Column="3" Content="Try the sample" Click="OnSample" />
-            <Button Grid.Column="4" Content="Open capture" Click="OnOpen" />
-            <Button x:Name="SaveButton" Grid.Column="5" Content="Save capture" IsEnabled="False" Click="OnSave" />
+            <CheckBox x:Name="LookUp" Grid.Column="3" MinWidth="0" Margin="0,0,8,0" Content="Look up names" IsChecked="True" Click="OnLookUp"
+                      ToolTipService.ToolTip="Asks your DNS server for the names of outside addresses that the traffic doesn't name" />
+            <Button Grid.Column="4" Content="Try the sample" Click="OnSample" />
+            <Button Grid.Column="5" Content="Open capture" Click="OnOpen" />
+            <Button x:Name="SaveButton" Grid.Column="6" Content="Save capture" IsEnabled="False" Click="OnSave" />
         </Grid>
 
         <InfoBar x:Name="Notice" Grid.Row="2" Grid.ColumnSpan="2" Margin="16,8,16,0" Closed="OnNoticeClosed">

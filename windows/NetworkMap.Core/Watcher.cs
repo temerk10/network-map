@@ -348,6 +348,8 @@ public sealed class Watcher(IEnumerable<string> own, double speed = 0)
     void CheckDns(Packet p)
     {
         var (number, reply, name) = p.Dns!.Value;
+        // Address lookups, also our own, are often slow without being a problem.
+        if (name.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase)) return;
         int source = p.SourcePort!.Value, target = p.TargetPort!.Value;
         if (reply)
         {
@@ -359,7 +361,7 @@ public sealed class Watcher(IEnumerable<string> own, double speed = 0)
         }
         var key = (p.Source, source, p.Target, number);
         if (lookups.Find(key) == null) lookups[key][0] = p.Time;
-        if (name.EnumerateRunes().Count() < OddNameLength || name.EndsWith(".arpa", StringComparison.Ordinal)) return;
+        if (name.EnumerateRunes().Count() < OddNameLength) return;
         var domain = string.Join(".", name.ToLowerInvariant().Split('.').TakeLast(2));
         var odd = oddNames[(p.Source, domain)];
         odd.Add(p.Time, name);

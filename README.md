@@ -36,11 +36,19 @@ Double-click `NetworkMap.exe`. There is nothing to install, and it is a WinUI 3 
 ## What it does
 
 - **Map:** shows who talks to whom, by way of which router. Thicker lines carry more traffic, and colors show the kind.
-- **Names:** devices and sites are named from the traffic itself (DHCP, DNS and secure connection requests). It never sends anything to look them up.
+- **Names:** devices and sites are named from the traffic itself (DHCP, DNS and secure connection requests). Outside addresses that are still nameless are looked up with DNS. See below.
 - **Warnings:** points out possible attacks and bottlenecks, says what was seen, and suggests what to do. See below.
 - **Details:** click a device, a line or a packet. A packet shows each layer and its raw bytes.
 - **Filter:** type words such as `dns` or `192.168.1.5`, `port:443` for a port, or `-arp` to leave something out. Every word has to match.
 - **Capture files:** opens `.pcap` and `.pcapng` files from Wireshark or tcpdump, and saves `.pcapng` files that Wireshark can open.
+
+## Names from DNS
+
+Often the traffic doesn't say what an outside address is, for example when the connection was already open or the site's name is hidden. Then the tool asks your DNS server, the same one your other programs use.
+
+- **What you get:** the name the address is registered under. That is often the hosting company, such as `server-12.example-cloud.net`, instead of the site. Some addresses have no name at all, and stay a number. Names from the traffic always come first.
+- **What is sent:** one question for each nameless outside address on the map. Your DNS server sees those addresses, and so can the owner of an address. Nothing else in the tool sends anything.
+- **Turning it off:** clear **Look up names** at the top, or start with `--no-lookup`. Do this before opening a capture of an attack if the attacker shouldn't notice.
 
 ## Warnings
 
@@ -74,6 +82,7 @@ A warning is a hint, not proof: backups, monitoring and inventory tools can look
 ./start.sh --sample              # the invented network, no password needed
 ./start.sh capture.pcap          # open a saved capture, no password needed
 ./start.sh --no-capture          # skip the password; only files and the sample
+./start.sh --no-lookup           # don't ask the DNS server for names
 ./start.sh --no-browser          # only print the link
 ```
 
@@ -98,6 +107,7 @@ The Linux version:
 | `packets.py` | Works out what each packet says. |
 | `network.py` | Keeps the packets, and works out the devices and routers. |
 | `findings.py` | Looks for attacks and bottlenecks. |
+| `lookup.py` | Asks the DNS server for names. |
 | `pcapfile.py` | Reads and writes capture files. |
 | `network_map.py` | Serves the page to this computer only, behind a private link. |
 | `demo.py` | Makes up the sample network. |

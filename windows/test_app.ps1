@@ -128,6 +128,11 @@ if ($Capture) {
     }
     WaitFor "real packets" { (Status) -match " \d+ packets" }
     [void](Find $auto::NameProperty "github.com")
+
+    # This address is never asked for by name, so only a lookup can name it.
+    1..3 | ForEach-Object { Test-Connection 8.8.8.8 -Count 1 -ErrorAction Ignore | Out-Null
+        try { $tcp = [System.Net.Sockets.TcpClient]::new(); [void]$tcp.ConnectAsync("8.8.8.8", 443).Wait(1500); $tcp.Dispose() } catch { } }
+    [void](Find $auto::NameProperty "dns.google" 15)
     Start-Sleep 1
     Shot "live"
     Write-Host (Status)

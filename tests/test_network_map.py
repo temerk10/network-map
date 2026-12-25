@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import demo
 import network_map
 import pcapfile
+from lookup import Lookup
 from network import Network
 from packets import EVERYONE, Packet
 
@@ -67,6 +68,18 @@ class PacketTests(unittest.TestCase):
         p = packet(frame[:12] + b"\x81\x00\x00\x05" + frame[12:], detail=True)
         self.assertEqual((p.proto, p.dst), ("ICMP", demo.ROUTER[0]))
         self.assertIn(["VLAN", "5"], p.layers[1]["fields"])
+
+    def test_address_lookups_are_kept_apart(self):
+        def answer(question, name):
+            data = demo.dns(question, "192.0.2.1")
+            raw = b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0"
+            data = data[:-14] + struct.pack("!HHIH", 12, 1, 300, len(raw)) + raw
+            return packet(demo.udp(demo.ROUTER, 53, demo.LAPTOP, 40000, data))
+        p = answer("20.100.51.198.in-addr.arpa", "host.example.net")
+        self.assertEqual((p.names, p.reverse), ([], [("198.51.100.20", "host.example.net")]))
+        p = answer("1." + "0." * 23 + "8.b.d.0.1.0.0.2.ip6.arpa", "six.example.net")
+        self.assertEqual(p.reverse, [("2001:db8::1", "six.example.net")])
+        self.assertEqual(answer("999.1.1.1.in-addr.arpa", "a.b").reverse, [])
 
     def test_control_characters_are_not_shown(self):
         p = packet(demo.tcp(demo.LAPTOP, 40000, demo.site("www.example.com"), 80,
@@ -351,9 +364,57 @@ class WarningTests(unittest.TestCase):
         self.assertIn(A[0], finding["seen"])
 
 
+class LookupTests(unittest.TestCase):
+    def setUp(self):
+        self.network = Network()
+        for number in (20, 30, 40):
+            self.network.add(packet(demo.tcp(demo.LAPTOP, 40000, (
+                "198.51.100.%d" % number, demo.ROUTER[1]), 443)))
+        self.network.add(packet(demo.udp(demo.ROUTER, 53, demo.LAPTOP, 40000,
+                                         demo.dns("www.example.com", "198.51.100.20"))))
+        self.asked = []
+
+    def ask(self, address):
+        self.asked.append(address)
+        return "" if address.endswith(".40") else "host.example.net"
+
+    def labels(self):
+        return {d["addresses"][0]: (d["label"], d["looked_up"])
+                for d in self.network.map()["devices"] if d["kind"] == "remote"}
+
+    def test_only_unnamed_outside_addresses_are_asked_for_once(self):
+        lookup = Lookup(self.network, ask=self.ask)
+        for _ in range(3):
+            lookup.name(self.network.map()["devices"])
+            wait_for(lambda: "198.51.100.30" in self.network.looked_up)
+        wait_for(lambda: len(self.asked) == 2)
+        self.assertEqual(sorted(self.asked), ["198.51.100.30", "198.51.100.40"])
+        self.assertEqual(self.labels(), {
+            "198.51.100.20": ("www.example.com", False),
+            "198.51.100.30": ("host.example.net", True),
+            "198.51.100.40": ("198.51.100.40", False)})
+        self.assertIn("host.example.net", [r["dst"] for r in self.network.rows()[0]])
+        lookup.switch(False)
+        self.assertEqual(self.labels()["198.51.100.30"], ("198.51.100.30", False))
+        lookup.switch(True)
+        lookup.name(self.network.map()["devices"])
+        self.assertEqual(self.labels()["198.51.100.30"], ("host.example.net", True))
+        self.assertEqual(len(self.asked), 2)
+
+    def test_nothing_is_asked_when_off(self):
+        lookup = Lookup(self.network, on=False, ask=self.ask)
+        lookup.name(self.network.map()["devices"])
+        time.sleep(0.1)
+        self.assertEqual(self.asked, [])
+
+    def test_a_name_from_the_traffic_wins(self):
+        self.network.looked_up["198.51.100.20"] = "host.example.net"
+        self.assertEqual(self.labels()["198.51.100.20"], ("www.example.com", False))
+
+
 class ServerTests(unittest.TestCase):
     def setUp(self):
-        self.source = network_map.Source(filled(sample(200)))
+        self.source = network_map.Source(filled(sample(200)), lookup=False)
         self.server = network_map.Server(0, self.source)
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
 
@@ -380,6 +441,7 @@ class ServerTests(unittest.TestCase):
         for path in ("/api/state", "/api/save", "/api/packet?id=1"):
             self.assertEqual(self.refused(path, key="wrong"), 403)
         self.assertEqual(self.refused("/api/sample", data=b"", key=""), 403)
+        self.assertEqual(self.refused("/api/lookup?on=1", data=b"", key=""), 403)
         self.assertIn(b"Network map", self.call("/", key=""))
         self.assertEqual(self.refused("/../network_map.py"), 404)
 

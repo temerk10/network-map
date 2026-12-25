@@ -17,6 +17,8 @@ jobs:
           dotnet-version: 10.0.x
       - name: Test
         run: python3 -m unittest discover tests
+      - name: Look up a real address
+        run: python3 -c 'import lookup; name = lookup.ask("8.8.8.8"); print(name); assert name == "dns.google"'
       - name: Compare the Windows engine with the Linux one
         run: python3 windows/compare_engines.py
       - name: Package

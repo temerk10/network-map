@@ -64,6 +64,7 @@ class Network:
     def __init__(self):
         self.lock = threading.Lock()
         self.generation = 0
+        self.looked_up = {}         # address -> name, filled in by lookup.py.
         self.reset()
 
     def reset(self, own_addresses=(), own_name="", speed=0):
@@ -77,6 +78,7 @@ class Network:
             self.addresses = {}
             self.links = {}
             self.names = {}
+            self.reverse = {}       # The same, from address lookups seen in the traffic.
             self.services = {}   # (address, port) -> protocol recognized on a port of its own.
             self.own = set(own_addresses)
             self.own_name = own_name
@@ -105,6 +107,9 @@ class Network:
                 del known[5:]
                 if len(self.names) > MAX_ADDRESSES:
                     del self.names[next(iter(self.names))]
+            for key, name in packet.reverse:
+                if len(self.reverse) < MAX_ADDRESSES or key in self.reverse:
+                    self.reverse[key] = name
             self._recognize(packet)
             self._count(packet)
             target = self.addresses.get(packet.dst)
@@ -229,6 +234,14 @@ class Network:
         names = list(self.names.get(device["mac"], ())) if device["mac"] else []
         for text in device["addresses"]:
             names += [n for n in self.names.get(text, ()) if n not in names]
+        # What an address is registered as says less than what someone asked for, so it
+        # comes last. It is often the hosting company.
+        device["looked_up"] = False
+        for text in device["addresses"]:
+            name = self.reverse.get(text) or self.looked_up.get(text)
+            if name and name not in names:
+                device["looked_up"] = device["looked_up"] or not names
+                names.append(name)
         device["names"] = names[:5]
         # An IPv4 address is easier to recognize than an IPv6 one.
         device["addresses"].sort(key=lambda text: (":" in text, text))
@@ -345,7 +358,9 @@ class Network:
         # An outside address arrives with the router's MAC, whose name isn't its own.
         if known and known.local and known.mac in self.names:
             return self.names[known.mac][0]
-        return self.names[address][0] if address in self.names else address
+        if address in self.names:
+            return self.names[address][0]
+        return self.reverse.get(address) or self.looked_up.get(address) or address
 
     def _row(self, p):
         return {

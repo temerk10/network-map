@@ -24,6 +24,7 @@ public sealed class Packet
     public int? SourcePort, TargetPort;
     public string Protocol = "Unknown", Info = "";
     public List<(string Key, string Name)> Names = [];  // Learned from this packet.
+    public List<(string Address, string Name)> Reverse = [];  // The same, from someone looking up an address.
     public List<Layer>? Layers;
 
     // What the checks in Watcher need.
@@ -83,7 +84,7 @@ public sealed class Packet
     static string Ip6(ReadOnlySpan<byte> raw) => new IPAddress(raw).ToString();
 
     /// <summary>Turn bytes from the network into text that is safe to show.</summary>
-    static string Clean(ReadOnlySpan<byte> raw)
+    public static string Clean(ReadOnlySpan<byte> raw)
     {
         var text = new StringBuilder();
         foreach (var rune in Encoding.UTF8.GetString(raw).EnumerateRunes())
@@ -392,6 +393,21 @@ public sealed class Packet
         throw new FormatException("bad name");
     }
 
+    /// <summary>Turn 4.3.2.1.in-addr.arpa, or the long ip6.arpa form, back into an address.</summary>
+    static string? LookedUpAddress(string name)
+    {
+        var parts = name.ToLowerInvariant().Split('.');
+        if (parts is [.. var four, "in-addr", "arpa"] && four.Length == 4)
+        {
+            var raw = new byte[4];
+            for (var i = 0; i < 4; i++) if (!byte.TryParse(four[3 - i], NumberStyles.None, CultureInfo.InvariantCulture, out raw[i])) return null;
+            return Ip4(raw);
+        }
+        if (parts is [.. var digits, "ip6", "arpa"] && digits.Length == 32 && digits.All(d => d.Length == 1 && char.IsAsciiHexDigit(d[0])))
+            return Ip6(Convert.FromHexString(string.Concat(digits.Reverse())));
+        return null;
+    }
+
     void DecodeDns(ReadOnlySpan<byte> data)
     {
         Need(data, 12);
@@ -429,9 +445,7 @@ public sealed class Packet
             else if (kind is 2 or 5 or 12)
             {
                 text = DnsName(data, offset).Name;
-                var parts = name.ToLowerInvariant().Split('.');
-                if (kind == 12 && parts is [_, _, _, _, "in-addr", "arpa"])
-                    Names.Add(($"{parts[3]}.{parts[2]}.{parts[1]}.{parts[0]}", text));
+                if (kind == 12 && text != "" && LookedUpAddress(name) is { } address) Reverse.Add((address, text));
             }
             else text = $"{size} bytes";
             found.Add((name, Protocols.DnsType(kind), text));

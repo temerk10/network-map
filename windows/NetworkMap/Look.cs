@@ -48,5 +48,10 @@ public static class Look
 
     public static string Seconds(double time) => time.ToString("0.000");
 
+    /// <summary>The end of a site's name says the most, so cut the start of those.</summary>
+    public static string ShortLabel(Device device, int most) =>
+        device.Kind == DeviceKind.Remote && device.Names.Count > 0 && device.Label.Length > most
+            ? "\u2026" + device.Label[^(most - 1)..] : Short(device.Label, most);
+
     public static string Short(string text, int most) => text.Length > most ? text[..(most - 1)] + "\u2026" : text;
 }
