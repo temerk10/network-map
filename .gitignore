@@ -4,3 +4,7 @@ __pycache__/
 *.pcap
 *.pcapng
 *.cap
+bin/
+obj/
+*.exe
+dist/

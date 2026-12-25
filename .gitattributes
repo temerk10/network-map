@@ -1,0 +1,5 @@
+# What the Linux download does not need.
+/windows export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/make_linux_package.sh export-ignore

@@ -20,12 +20,13 @@ DEVICES = {
     "reception-pc": ("192.168.10.41", "02:00:5e:00:0a:29"),
     "meeting-room-tv": ("192.168.10.52", "02:00:5e:00:0a:34"),
 }
+VISITOR = ("192.168.10.66", "02:00:5e:00:0a:42")     # A device nobody recognizes.
 SITES = {
     "www.example.com": "198.51.100.20", "mail.example.com": "198.51.100.25",
     "updates.example.org": "203.0.113.40", "video.example.net": "203.0.113.77",
     "backup.example.net": "192.0.2.15", "chat.example.org": "198.51.100.88",
 }
-SYN, SYN_ACK, ACK, DATA = 2, 18, 16, 24
+SYN, SYN_ACK, ACK, DATA, RST_ACK = 2, 18, 16, 24, 20
 
 
 def mac_bytes(text):
@@ -131,32 +132,95 @@ def opening():
     yield arp(ROUTER, LAPTOP, reply=True)
 
 
+class Conversation:
+    """One TCP connection, with sequence numbers that add up."""
+
+    def __init__(self, rng, client, server, port):
+        self.client, self.server, self.port = client, server, port
+        self.source = rng.randint(40000, 60000)
+        self.next = {True: rng.getrandbits(31), False: rng.getrandbits(31)}
+
+    def send(self, by_client, payload=b"", flags=DATA):
+        seq, ack = self.next[by_client], self.next[not by_client]
+        self.next[by_client] += len(payload) + (1 if flags & 2 else 0)
+        return self.again(by_client, seq, ack, payload, flags)
+
+    def again(self, by_client, seq, ack, payload, flags=DATA):
+        if by_client:
+            return tcp(self.client, self.source, self.server, self.port, flags, payload, seq, ack)
+        return tcp(self.server, self.port, self.client, self.source, flags, payload, seq, ack)
+
+    def open(self):
+        yield self.send(True, flags=SYN)
+        yield self.send(False, flags=SYN_ACK)
+        yield self.send(True, flags=ACK)
+
+
 def visit(rng, device, name):
     """Look a site up, connect to it and download something."""
-    port = rng.randint(40000, 60000)
-    there = site(name)
-    yield udp(device, port, ROUTER, 53, dns(name))
-    yield udp(ROUTER, 53, device, port, dns(name, SITES[name]))
-    yield tcp(device, port, there, 443, SYN)
-    yield tcp(there, 443, device, port, SYN_ACK)
-    yield tcp(device, port, there, 443, ACK)
-    yield tcp(device, port, there, 443, DATA, client_hello(name))
+    port, number = rng.randint(40000, 60000), rng.randint(1, 65535)
+    yield udp(device, port, ROUTER, 53, dns(name, number=number))
+    yield udp(ROUTER, 53, device, port, dns(name, SITES[name], number))
+    talk = Conversation(rng, device, site(name), 443)
+    for data in talk.open():
+        yield data
+    yield talk.send(True, client_hello(name))
     for _ in range(rng.randint(4, 18)):
-        yield tcp(there, 443, device, port, DATA,
-                  b"\x17\x03\x03" + bytes(rng.randint(300, 1400)))
+        yield talk.send(False, b"\x17\x03\x03" + bytes(rng.randint(300, 1400)))
         if rng.random() < 0.5:
-            yield tcp(device, port, there, 443, ACK)
+            yield talk.send(True, flags=ACK)
 
 
 def exchange(rng, client, server, port, rounds, most):
-    source = 50000 + port % 1000
+    talk = Conversation(rng, client, server, port)
+    for data in talk.open():
+        yield data
+    for data in talk_on(rng, talk, rounds, most):
+        yield data
+
+
+def talk_on(rng, talk, rounds, most):
     for _ in range(rounds):
-        yield tcp(client, source, server, port, DATA, bytes(rng.randint(40, 160)))
-        yield tcp(server, port, client, source, DATA, bytes(rng.randint(60, most)))
+        yield talk.send(True, bytes(rng.randint(40, 160)))
+        yield talk.send(False, bytes(rng.randint(60, most)))
 
 
-def activity(rng):
-    """One thing that happens on the network, picked at random."""
+# Staged problems, so the warnings can be seen without a real attack.
+
+def port_scan(rng):
+    target = DEVICES["file-server"]
+    for port in (21, 22, 23, 25, 80, 110, 111, 135, 139, 143, 443, 445, 993, 1433, 2049, 3306,
+                 3389, 5432, 5900, 6379, 8080, 8443):
+        talk = Conversation(rng, VISITOR, target, port)
+        yield talk.send(True, flags=SYN)
+        yield talk.send(False, flags=SYN_ACK if port in (139, 445) else RST_ACK)
+
+
+def password_guessing(rng):
+    for _ in range(14):
+        talk = Conversation(rng, VISITOR, DEVICES["web-server"], 22)
+        for data in talk.open():
+            yield data
+        yield talk.send(True, b"SSH-2.0-sample\r\n")
+        yield talk.send(False, b"SSH-2.0-sample\r\n")
+        yield talk.send(False, flags=RST_ACK)
+
+
+def bad_cable(rng):
+    talk = Conversation(rng, DEVICES["reception-pc"], DEVICES["file-server"], 445)
+    for data in talk.open():
+        yield data
+    for number in range(100):
+        payload = bytes(1200)
+        seq, ack = talk.next[False], talk.next[True]
+        yield talk.send(False, payload)
+        if number % 5 == 0:
+            yield talk.send(True, flags=ACK)
+            yield talk.again(False, seq, ack, payload)
+
+
+def activity(rng, login):
+    """One thing that happens on the network, picked at random. login is an open SSH session."""
     d = DEVICES
     choice = rng.random()
     if choice < 0.34:
@@ -170,7 +234,7 @@ def activity(rng):
     if choice < 0.60:
         return visit(rng, d["file-server"], "backup.example.net")
     if choice < 0.72:
-        return exchange(rng, LAPTOP, d["web-server"], 22, 6, 400)
+        return talk_on(rng, login, 6, 400)
     if choice < 0.82:
         return exchange(rng, d["reception-pc"], d["file-server"], 445, 8, 1400)
     if choice < 0.92:
@@ -187,10 +251,16 @@ def traffic(rng=None):
     rng = rng or random.Random()
     for data in opening():
         yield 0.005, data
-    running = []
+    login = Conversation(rng, LAPTOP, DEVICES["web-server"], 22)
+    running = [login.open()]
+    problems = [bad_cable, port_scan, password_guessing]
+    count = 0
     while True:
         while len(running) < 4:
-            running.append(activity(rng))
+            running.append(activity(rng, login))
+        count += 1
+        if problems and count % 150 == 0:
+            running.append(problems.pop(0)(rng))
         current = rng.choice(running)
         data = next(current, None)
         if data is None:

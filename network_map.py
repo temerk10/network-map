@@ -77,6 +77,14 @@ def _read(folder, name):
         return ""
 
 
+def card_speed(name):
+    """The speed of a network card in bits a second, or 0 if it doesn't say."""
+    try:
+        return max(0, int(_read(os.path.join("/sys/class/net", name), "speed") or 0)) * 10**6
+    except ValueError:
+        return 0
+
+
 class Source:
     """Feeds packets into the network from a card, a file or the made-up sample."""
 
@@ -140,7 +148,8 @@ class Source:
             elif note["event"] == "started":
                 link = note["link"]
                 own = [a for i in interfaces() for a in i["addresses"]]
-                self.network.reset(own, socket.gethostname().split(".")[0])
+                self.network.reset(own, socket.gethostname().split(".")[0],
+                                   card_speed(note["interface"]))
                 self.set(mode="live", title=note["interface"], error="", dropped=0)
             elif note["event"] == "dropped":
                 self.set(dropped=note["count"])

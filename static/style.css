@@ -11,6 +11,8 @@
   --remote: #00b894;
   --other: #8a8f98;
   --error: #b32425;
+  --warning: #fbb315;
+  --critical: #dc3c3d;
   --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -93,7 +95,24 @@ circle.dot { stroke: var(--surface); stroke-width: 1.5; pointer-events: none; }
 i.web { background: var(--web); } i.services { background: var(--services); }
 i.remote { background: var(--remote); } i.other { background: var(--other); }
 
-#packets { display: flex; flex-direction: column; }
+#packets, #packet-view { display: flex; flex-direction: column; }
+.tabs { display: flex; gap: 4px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 4px 10px 6px; color: var(--muted); }
+.tabs button[aria-selected=true] { border-color: var(--web); color: var(--text); font-weight: 600; }
+#packet-view { flex: 1; min-height: 0; }
+#findings { flex: 1; overflow: auto; min-height: 0; padding: 6px 10px; }
+#findings > p { padding: 8px 4px; }
+.finding { display: grid; grid-template-columns: 96px 1fr auto; gap: 2px 12px; width: 100%; text-align: left; border-color: transparent; border-radius: 6px; padding: 7px 10px; }
+.finding.chosen { background: var(--select); }
+.finding span:nth-child(2) b { display: block; }
+.level { font-size: 12.5px; white-space: nowrap; }
+.level::before { content: "!"; display: inline-block; width: 16px; height: 16px; margin-right: 6px; border-radius: 50%; background: var(--warning); color: #191919; font-weight: 700; line-height: 16px; text-align: center; }
+.level.high::before { background: var(--critical); color: #fff; }
+.badge circle { fill: var(--warning); stroke: var(--surface); stroke-width: 2; }
+.device .badge text { fill: #191919; stroke: none; font-size: 12px; font-weight: 700; }
+.badge.high circle { fill: var(--critical); }
+.device .badge.high text { fill: #fff; }
+#details button { margin-top: 12px; }
 .bar { padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .bar label { white-space: nowrap; }
 #filter { flex: 0 1 340px; min-width: 0; }
