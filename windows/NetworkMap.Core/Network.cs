@@ -14,6 +14,7 @@ public sealed class Device
     public string? Gateway;            // The router that leads to an outside address.
     public string Label = "", Note = "";
     public List<string> Addresses = [], Names = [];
+    public bool IsLookedUp;            // The name comes from looking up the address.
     public long Sent, Received, Packets;
     public double Score;
     public int Warning;                // 0 for none, 1 for worth a look, 2 for serious.
@@ -100,6 +101,8 @@ public sealed class Network
     Dictionary<string, Address> addresses = [];
     Dictionary<(string, string), Traffic> links = [];
     Store<string, List<string>> names = new(MaxAddresses, () => []);
+    Dictionary<string, string> reverse = [];          // From address lookups seen in the traffic.
+    readonly Dictionary<string, string> lookedUp = [];  // Filled in by the app.
     Dictionary<(string, int), string> services = [];  // Protocols recognized on ports of their own.
     HashSet<string> own = [];
     string ownName = "";
@@ -119,11 +122,22 @@ public sealed class Network
             Generation++;
             packets = new();
             (stored, Total, TotalBytes, firstTime, lastTime) = (0, 0, 0, 0, 0);
-            (addresses, links, services) = ([], [], []);
+            (addresses, links, services, reverse) = ([], [], [], []);
             names = new(MaxAddresses, () => []);
             (own, ownName) = ([.. ownAddresses ?? []], name);
             watcher = new(own, speed);
         }
+    }
+
+    /// <summary>Use a name that was looked up for an address, if the traffic doesn't give a better one.</summary>
+    public void SetLookedUp(string address, string name)
+    {
+        lock (guard) lookedUp[address] = name;
+    }
+
+    public void ClearLookedUp()
+    {
+        lock (guard) lookedUp.Clear();
     }
 
     // Adding packets
@@ -147,6 +161,8 @@ public sealed class Network
                 known.Insert(0, name);
                 if (known.Count > 5) known.RemoveAt(5);
             }
+            foreach (var (key, name) in packet.Reverse)
+                if (reverse.Count < MaxAddresses || reverse.ContainsKey(key)) reverse[key] = name;
             Recognize(packet);
             Count(packet);
             packet.TargetIsLocal = addresses.TryGetValue(packet.Target, out var target) && target.IsLocal;
@@ -277,6 +293,14 @@ public sealed class Network
         var known = new List<string>(device.Mac != null ? names.Find(device.Mac) ?? [] : []);
         foreach (var text in device.Addresses)
             known.AddRange((names.Find(text) ?? []).Where(n => !known.Contains(n)).ToList());
+        // What an address is registered as says less than what someone asked for, so it comes
+        // last. It is often the hosting company.
+        foreach (var text in device.Addresses)
+        {
+            if (ReverseName(text) is not { } registered || known.Contains(registered)) continue;
+            device.IsLookedUp |= known.Count == 0;
+            known.Add(registered);
+        }
         device.Names = [.. known.Take(5)];
         // An IPv4 address is easier to recognize than an IPv6 one.
         device.Addresses = [.. device.Addresses.OrderBy(a => a.Contains(':')).ThenBy(a => a, StringComparer.Ordinal)];
@@ -429,8 +453,10 @@ public sealed class Network
         // An outside address arrives with the router's MAC, whose name isn't its own.
         if (addresses.TryGetValue(address, out var known) && known is { IsLocal: true, Mac: { } mac } && names.Find(mac) is { } byMac)
             return byMac[0];
-        return names.Find(address)?[0] ?? address;
+        return names.Find(address)?[0] ?? ReverseName(address) ?? address;
     }
+
+    string? ReverseName(string address) => reverse.GetValueOrDefault(address) ?? lookedUp.GetValueOrDefault(address);
 
     public Packet? GetPacket(long id)
     {

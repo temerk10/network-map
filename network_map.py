@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 import capture
 import demo
 import pcapfile
+from lookup import Lookup
 from network import Network
 from packets import Packet
 
@@ -88,8 +89,9 @@ def card_speed(name):
 class Source:
     """Feeds packets into the network from a card, a file or the made-up sample."""
 
-    def __init__(self, network):
+    def __init__(self, network, lookup=True):
         self.network = network
+        self.lookup = Lookup(network, lookup)
         self.port = None         # Our own web port, to leave out on the loopback card.
         self.helper = None
         self.helper_ready = threading.Event()
@@ -288,9 +290,12 @@ class Handler(BaseHTTPRequestHandler):
                 query.get("filter", ""), query.get("device", ""), query.get("peer", ""),
                 after=0 if fresh else int(query.get("after", 0)))
             status = source.status
+            drawn = network.map(by_total=status["mode"] == "file")
+            if status["mode"] != "sample":  # Its addresses are invented.
+                source.lookup.name(drawn["devices"])
             self.reply({
                 "generation": generation, "status": status, "rows": rows, "more": more,
-                "map": network.map(by_total=status["mode"] == "file"),
+                "map": drawn, "lookup": source.lookup.on,
                 "total": network.total, "total_bytes": network.total_bytes,
                 "last_id": network.total,
                 "seconds": max(0, network.last_time - network.first_time)})
@@ -341,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
                     source.stop()
                 elif url.path == "/api/sample":
                     source.start_sample()
+                elif url.path == "/api/lookup":
+                    source.lookup.switch(query.get("on") == "1")
                 elif url.path == "/api/open":
                     source.open(body, query.get("name", "Saved capture"))
                 else:
@@ -371,11 +378,13 @@ def main():
     parser.add_argument("--sample", action="store_true", help="start with invented traffic")
     parser.add_argument("--no-capture", action="store_true",
                         help="don't ask for admin rights; only open files and the sample")
+    parser.add_argument("--no-lookup", action="store_true",
+                        help="don't ask the DNS server for the names of outside addresses")
     parser.add_argument("--no-browser", action="store_true", help="only print the link")
     parser.add_argument("--port", type=int, default=8765, help="web port (default: 8765)")
     options = parser.parse_args()
 
-    source = Source(Network())
+    source = Source(Network(), lookup=not options.no_lookup)
     try:
         server = Server(options.port, source)
     except (OSError, OverflowError) as error:

@@ -54,6 +54,12 @@ function short(text, most) {
   return text.length > most ? text.slice(0, most - 1) + "…" : text;
 }
 
+// The end of a site's name says the most, so cut the start.
+function shortLabel(data, most) {
+  return data.kind === "remote" && data.names.length && data.label.length > most
+    ? "…" + data.label.slice(1 - most) : short(data.label, most);
+}
+
 function showError(text) {
   $("error").textContent = text;
   $("error").hidden = !text;
@@ -125,7 +131,7 @@ function updateDevice(node, data) {
   node.group.setAttribute("class", "device " + data.kind
     + (chosen && (chosen.device === data.id || chosen.peer === data.id) ? " chosen" : ""));
   node.group.setAttribute("aria-label", [data.label, data.note, data.warning && "has a warning"].filter(Boolean).join(", "));
-  node.label.textContent = short(data.label, 28);
+  node.label.textContent = shortLabel(data, 32);
   node.badge.setAttribute("class", data.warning === 2 ? "badge high" : "badge");
   node.badge.setAttribute("visibility", data.warning ? "visible" : "hidden");
   node.note.textContent = short(data.note || "", 34);
@@ -412,6 +418,7 @@ function showChosen() {
   box.replaceChildren(el("h2", { textContent: data.label }), facts([
     ["Addresses", data.addresses.join(", ") + (extra > 0 ? ` and ${extra} more` : "")],
     ["MAC", data.mac],
+    ["Name from", data.looked_up && "a DNS lookup of the address. It can be the hosting company instead of the site."],
     ["Also seen as", data.names.filter((name) => name !== data.label).join(", ")],
     ["Sent", size(data.sent)], ["Received", size(data.received)],
     ["Packets", data.packets.toLocaleString()],
@@ -608,6 +615,7 @@ function showStatus() {
   $("stop").hidden = !running;
   $("interface").disabled = running;
   $("save").disabled = !total;
+  $("lookup").checked = state.lookup;
   $("empty").hidden = total > 0;
   if (status.mode === "live") $("empty-text").textContent = "Waiting for the first packet.";
 }
@@ -696,6 +704,12 @@ action("save", async () => {
     download: `capture-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}.pcapng` });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+});
+$("lookup").addEventListener("change", async () => {
+  try {
+    await call("api/lookup?on=" + Number($("lookup").checked), { method: "POST" });
+  } catch (error) { showError(error.message); }
+  update();
 });
 $("open").addEventListener("click", () => $("file").click());
 $("file").addEventListener("change", async () => {

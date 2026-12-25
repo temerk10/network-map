@@ -28,6 +28,25 @@ FILTERS = [["", None, None], ["dns -answer", None, None], ["port:443", None, Non
            ["", demo.LAPTOP[1], demo.DEVICES["web-server"][1]]]
 
 
+LOOKED_UP = {"198.51.100.20": "a.example.net", "203.0.113.77": "b.example.net",
+             "198.51.100.1": "c.example.net", "192.168.10.1": "d.example.net"}
+
+
+def address_lookups(rng):
+    """Answers to address lookups, right and wrong ones."""
+    for _ in range(300):
+        parts = [str(rng.randrange(300)) for _ in range(4)] + ["in-addr", "arpa"]
+        if rng.random() < 0.5:
+            parts = [rng.choice("0123456789abcdefg"[:rng.choice([16, 16, 17])])
+                     for _ in range(32)] + ["ip6", "arpa"]
+        if rng.random() < 0.3:
+            parts[0:2] = ["198"] if rng.random() < 0.5 else ["20", "100"]
+        raw = b"\5hello\7example\3net\0"
+        data = (demo.dns(".".join(parts), "192.0.2.1")[:-14]
+                + tests.struct.pack("!HHIH", 12, 1, 300, len(raw)) + raw)
+        yield demo.udp(demo.ROUTER, 53, demo.LAPTOP, 40000, data)
+
+
 def damaged(rng, frames):
     """Mix up bytes and lengths, also as the kinds of link that aren't Ethernet."""
     for data in frames:
@@ -58,6 +77,9 @@ def collect():
     cases.append(([(1000 + i / 50, 1, len(d), d) for i, d in enumerate(frames)],
                   demo.OWN_ADDRESSES, 0))
     cases.append(([(1000 + i / 50, 1, len(d) + 7, d) for i, d in enumerate(frames)], [], 0))
+    lookups = list(address_lookups(random.Random(9)))
+    cases.append(([(1000 + i / 50, 1, len(d), d) for i, d in enumerate(lookups + frames[:500])],
+                  [], 0))
     for seed in range(4):
         broken = damaged(random.Random(seed), frames[:3000])
         cases.append(([(1000 + i / 50, link, len(d), d) for i, (link, d) in enumerate(broken)],
@@ -68,6 +90,7 @@ def collect():
 def show(path, own, speed):
     network = Network()
     network.reset(own, "me" if own else "", speed)
+    network.looked_up = dict(LOOKED_UP)
     with open(path, "rb") as stream:
         for when, link, length, data in pcapfile.read(stream):
             network.add(Packet(when, link, length, data))
@@ -76,7 +99,7 @@ def show(path, own, speed):
         return {
             "devices": [[d["id"], d["kind"], d["mac"], d["gateway"], d["label"], d["note"],
                          d["addresses"], d["names"], d["sent"], d["received"], d["packets"],
-                         d["warning"]] for d in sorted(m["devices"], key=lambda d: d["id"])],
+                         d["warning"], d["looked_up"]] for d in sorted(m["devices"], key=lambda d: d["id"])],
             "links": [[i["a"], i["b"], i["via"], i["bytes"], i["packets"], i["group"],
                        [name for name, _ in i["protos"]]]
                       for i in sorted(m["links"], key=lambda i: i["a"] + "|" + i["b"])],
@@ -88,7 +111,8 @@ def show(path, own, speed):
     def show_packet(raw):
         p = Packet(*raw, detail=True)
         return [p.src, p.dst, p.dst_shown, p.src_mac, p.dst_mac, p.sport, p.dport, p.proto,
-                p.info, [list(n) for n in p.names], p.size, p.clear_login,
+                p.info, [list(n) for n in p.names], [list(n) for n in p.reverse],
+                p.size, p.clear_login,
                 [[layer["title"], layer["fields"]] for layer in p.layers]]
 
     rows = []
@@ -121,7 +145,8 @@ def main():
             path = os.path.join(folder, "%d.pcapng" % index)
             with open(path, "wb") as stream:
                 pcapfile.write(stream, packets)
-            manifest.append({"file": path, "own": own, "speed": speed, "filters": FILTERS})
+            manifest.append({"file": path, "own": own, "speed": speed, "filters": FILTERS,
+                             "looked_up": LOOKED_UP})
         listing = os.path.join(folder, "manifest.json")
         with open(listing, "w") as stream:
             json.dump(manifest, stream)
