@@ -8,13 +8,22 @@ using NetworkMap.Core;
 namespace NetworkMap;
 
 /// <summary>A network card that can be captured on.</summary>
-public sealed record Adapter(string Id, string Name, string Description, List<string> Addresses, bool IsUp, double Speed, bool IsLoopback)
+public sealed partial record Adapter(string Id, string Name, string Description, List<string> Addresses, bool IsUp, double Speed, bool IsLoopback)
 {
+    /// <summary>The addresses of the router that this card uses. A VPN often has none.</summary>
+    public List<string> Routers { get; init; } = [];
+
+    /// <summary>Whether this computer uses this card for the internet.</summary>
+    public bool IsInternet { get; init; }
+
+    int number;     // What Windows calls the card in its list of neighbors.
+
     public string Label => Name + (Addresses.FirstOrDefault() is { } address ? $" ({address})" : IsUp ? "" : " (not connected)");
 
     public static List<Adapter> GetAll()
     {
         var found = new List<(Adapter Adapter, long Received)>();
+        var internet = FindInternetAddress();
         foreach (var card in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (card.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
@@ -22,12 +31,55 @@ public sealed record Adapter(string Id, string Name, string Description, List<st
                 .OrderBy(a => a.AddressFamily != AddressFamily.InterNetwork).Select(a => a.ToString().Split('%')[0]).ToList();
             var loopback = card.NetworkInterfaceType == NetworkInterfaceType.Loopback;
             var up = card.OperationalStatus == OperationalStatus.Up;
+            var routers = card.GetIPProperties().GatewayAddresses.Select(g => g.Address)
+                .Where(a => !a.Equals(IPAddress.Any) && !a.Equals(IPAddress.IPv6Any))
+                .OrderBy(a => a.AddressFamily != AddressFamily.InterNetwork).Select(a => a.ToString().Split('%')[0]).Distinct().ToList();
             found.Add((new Adapter(card.Id, loopback ? "This computer only" : card.Name, card.Description, addresses, up,
-                loopback || card.Speed <= 0 ? 0 : card.Speed, loopback), card.GetIPStatistics().BytesReceived));
+                loopback || card.Speed <= 0 ? 0 : card.Speed, loopback)
+            {
+                Routers = routers, IsInternet = internet != null && addresses.Contains(internet),
+                number = card.Supports(NetworkInterfaceComponent.IPv4) ? card.GetIPProperties().GetIPv4Properties()?.Index ?? 0 : 0,
+            }, card.GetIPStatistics().BytesReceived));
         }
         return [.. found.OrderBy(f => f.Adapter.IsLoopback).ThenBy(f => !f.Adapter.IsUp)
-            .ThenBy(f => f.Adapter.Addresses.Count == 0).ThenByDescending(f => f.Received).Select(f => f.Adapter)];
+            .ThenBy(f => !f.Adapter.IsInternet).ThenBy(f => f.Adapter.Addresses.Count == 0).ThenByDescending(f => f.Received).Select(f => f.Adapter)];
     }
+
+    /// <summary>The address this computer uses for the internet. Connecting a UDP socket sends nothing.</summary>
+    static string? FindInternetAddress()
+    {
+        try
+        {
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            socket.Connect(IPAddress.Parse("192.0.2.1"), 9);  // Kept free for examples, so it's never a local one.
+            return (socket.LocalEndPoint as IPEndPoint)?.Address.ToString();
+        }
+        catch (SocketException)
+        {
+            return null;  // There is no connection.
+        }
+    }
+
+    /// <summary>The MAC of the router, if Windows has talked to it lately. This asks nobody.</summary>
+    public unsafe string? FindRouterMac()
+    {
+        foreach (var address in Routers.Select(IPAddress.Parse).Where(a => a.AddressFamily == AddressFamily.InterNetwork))
+        {
+            // A MIB_IPNET_ROW2: the address at 0, the card at 28, the MAC at 40 and its length at 72.
+            var row = stackalloc byte[88];
+            new Span<byte>(row, 88).Clear();
+            *(ushort*)row = 2;
+            address.GetAddressBytes().CopyTo(new Span<byte>(row + 4, 4));
+            *(int*)(row + 28) = number;
+            if (GetNeighbor(row) != 0 || *(int*)(row + 72) != 6) continue;
+            var mac = new ReadOnlySpan<byte>(row + 40, 6);
+            if (mac.ContainsAnyExcept((byte)0)) return Convert.ToHexString(mac).ToLowerInvariant().Chunk(2).Select(c => new string(c)).Aggregate((a, b) => a + ":" + b);
+        }
+        return null;
+    }
+
+    [LibraryImport("iphlpapi", EntryPoint = "GetIpNetEntry2")]
+    private static unsafe partial int GetNeighbor(byte* row);
 }
 
 /// <summary>Something went wrong that the person should read about.</summary>

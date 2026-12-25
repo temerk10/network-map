@@ -28,6 +28,9 @@ FILTERS = [["", None, None], ["dns -answer", None, None], ["port:443", None, Non
            ["", demo.LAPTOP[1], demo.DEVICES["web-server"][1]]]
 
 
+# What the computer knows about its router: nothing, all, only the address, or a silent one.
+ROUTERS = [([], None), (["192.168.10.1", "fe80::1"], demo.ROUTER[1]), (["192.168.10.1"], None),
+           (["192.168.10.254"], None), (["192.168.10.254"], "02:00:5e:00:0a:fe")]
 LOOKED_UP = {"198.51.100.20": "a.example.net", "203.0.113.77": "b.example.net",
              "198.51.100.1": "c.example.net", "192.168.10.1": "d.example.net"}
 
@@ -80,6 +83,9 @@ def collect():
     lookups = list(address_lookups(random.Random(9)))
     cases.append(([(1000 + i / 50, 1, len(d), d) for i, d in enumerate(lookups + frames[:500])],
                   [], 0))
+    for _ in ROUTERS:       # Without MACs, as from a capture without Npcap.
+        cases.append(([(1000 + i / 50, 101, len(d) - 14, d[14:]) for i, d in enumerate(frames)
+                       if d[12:14] == b"\x08\0"], demo.OWN_ADDRESSES, 0))
     for seed in range(4):
         broken = damaged(random.Random(seed), frames[:3000])
         cases.append(([(1000 + i / 50, link, len(d), d) for i, (link, d) in enumerate(broken)],
@@ -87,9 +93,9 @@ def collect():
     return cases
 
 
-def show(path, own, speed):
+def show(path, own, speed, router, mac):
     network = Network()
-    network.reset(own, "me" if own else "", speed)
+    network.reset(own, "me" if own else "", speed, (router, mac))
     network.looked_up = dict(LOOKED_UP)
     with open(path, "rb") as stream:
         for when, link, length, data in pcapfile.read(stream):
@@ -145,7 +151,9 @@ def main():
             path = os.path.join(folder, "%d.pcapng" % index)
             with open(path, "wb") as stream:
                 pcapfile.write(stream, packets)
-            manifest.append({"file": path, "own": own, "speed": speed, "filters": FILTERS,
+            router, mac = ROUTERS[index % len(ROUTERS)]
+            manifest.append({"file": path, "own": own, "speed": speed,
+                             "router": router, "mac": mac, "filters": FILTERS,
                              "looked_up": LOOKED_UP})
         listing = os.path.join(folder, "manifest.json")
         with open(listing, "w") as stream:
@@ -155,7 +163,7 @@ def main():
              os.path.join(HERE, "NetworkMap.Check"), "--", listing],
             stdout=subprocess.PIPE, check=True).stdout
         windows = json.loads(output.decode("utf-8"))
-        linux = [show(case["file"], case["own"], case["speed"]) for case in manifest]
+        linux = [show(case["file"], case["own"], case["speed"], case["router"], case["mac"]) for case in manifest]
     found = list(differences(json.loads(json.dumps(linux)), windows))
     for text in found[:20]:
         print(text)

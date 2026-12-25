@@ -192,6 +192,13 @@ function layout() {
     if (shown.some((node) => node.data.kind === "remote")) {
       layers.zones.append(svg("text", { class: "zone", x: middle + reach, y: 24, "text-anchor": "middle" },
         narrow ? "Outside" : "Internet and other networks"));
+    } else if (state && state.status.mode === "live") {
+      const { title, internet } = state.status;
+      const lines = title === "lo" ? ["This only shows traffic that", "stays inside this computer."]
+        : internet && internet !== title ? [`Your internet traffic uses ${internet},`, `not ${title}. Stop, then pick ${internet}.`]
+          : ["No internet traffic yet.", "Open a website to see it here."];
+      lines.forEach((line, index) => layers.zones.append(svg("text", {
+        class: "hint", x: middle + reach, y: center - 10 + index * 18, "text-anchor": "middle" }, line)));
     }
   }
 }

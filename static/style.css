@@ -75,6 +75,7 @@ main > * { background: var(--surface); border: 1px solid var(--line); border-rad
 #tip b { display: block; }
 
 .zone { fill: var(--muted); font-size: 12.5px; font-weight: 600; }
+.hint { fill: var(--muted); font-size: 13px; }
 .device { cursor: pointer; outline: none; }
 .device .back { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
 .device .icon { fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }

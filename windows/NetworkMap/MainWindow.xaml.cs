@@ -196,7 +196,7 @@ public sealed partial class MainWindow : Window
 
     void ShowNpcapHint() => ShowNotice(InfoBarSeverity.Informational,
         "Without Npcap, live captures only show this computer's own IPv4 traffic, and need admin rights. "
-        + "Install Npcap, the free capture driver that Wireshark uses, to see the router and other devices.",
+        + "Install Npcap, the free capture driver that Wireshark uses, to see other devices too.",
         "Get Npcap", () => _ = Windows.System.Launcher.LaunchUriAsync(new Uri("https://npcap.com/#download")));
 
     void OnNoticeAction(object sender, RoutedEventArgs e) => noticeAction?.Invoke();
@@ -280,6 +280,10 @@ public sealed partial class MainWindow : Window
             if (source.Mode != Mode.Sample) lookup.Name(latest.Devices);  // Its addresses are invented.
             AddRows(found.Rows, found.More, restarted || after == 0);
             lastId = Math.Max(newest, found.Rows.LastOrDefault()?.Id ?? 0);
+            Map.Hint = source.Mode != Mode.Live ? ""
+                : source.IsOnlyLocal ? "This only shows traffic that\nstays inside this computer."
+                : source.OtherCard is { } other ? $"Your internet traffic uses {other},\nnot {source.Title}. Stop, then pick {other}."
+                : "No internet traffic yet.\nOpen a website to see it here.";
             Map.Update(latest, choice, whole);
             Hidden.Text = string.Join(", ", new[]
             {

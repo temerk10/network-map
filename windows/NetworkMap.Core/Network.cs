@@ -106,6 +106,9 @@ public sealed class Network
     Dictionary<(string, int), string> services = [];  // Protocols recognized on ports of their own.
     HashSet<string> own = [];
     string ownName = "";
+    HashSet<string> ownNetworks = [];                 // Only the IPv6 ones.
+    List<string> routerAddresses = [];                // Of the router that this computer uses.
+    string? routerMac;
     Watcher watcher = new([]);
     double firstTime, lastTime;
 
@@ -114,8 +117,12 @@ public sealed class Network
     public long TotalBytes { get; private set; }
     public double Seconds { get { lock (guard) return Math.Max(0, lastTime - firstTime); } }
 
-    /// <summary>Forget everything. ownAddresses are those of the computer running this.</summary>
-    public void Reset(IEnumerable<string>? ownAddresses = null, string name = "", double speed = 0)
+    /// <summary>
+    /// Forget everything. ownAddresses are those of the computer running this, and router and mac
+    /// those of the router that it uses, if known.
+    /// </summary>
+    public void Reset(IEnumerable<string>? ownAddresses = null, string name = "", double speed = 0,
+        IEnumerable<string>? router = null, string? mac = null)
     {
         lock (guard)
         {
@@ -125,6 +132,8 @@ public sealed class Network
             (addresses, links, services, reverse) = ([], [], [], []);
             names = new(MaxAddresses, () => []);
             (own, ownName) = ([.. ownAddresses ?? []], name);
+            ownNetworks = [.. own.Select(a => new Address(a).Net).OfType<string>().Where(n => n[0] == '6')];
+            (routerAddresses, routerMac) = ([.. router ?? []], mac);
             watcher = new(own, speed);
         }
     }
@@ -220,7 +229,14 @@ public sealed class Network
 
     // Working out who is who
 
-    /// <summary>A card that carries traffic for several outside networks is a router.</summary>
+    /// <summary>The MAC of the router that this computer uses, or null if it isn't known yet.</summary>
+    string? FindRouterUsed() => routerMac ?? routerAddresses.Select(a => addresses.GetValueOrDefault(a)?.Mac)
+        .FirstOrDefault(m => !string.IsNullOrEmpty(m) && m != NoMac);
+
+    /// <summary>
+    /// The MACs of routers: the one this computer uses, and those seen at work. A card that carries
+    /// traffic for several outside networks is a router.
+    /// </summary>
     HashSet<string> FindRouters()
     {
         var outside = new Dictionary<string, HashSet<string>>();
@@ -236,7 +252,9 @@ public sealed class Network
             }
         }
         // One IPv6 network can also be the device's own public address.
-        return [.. outside.Where(o => o.Value.Count > 1 || o.Value.First()[0] == '4' || !inside.Contains(o.Key)).Select(o => o.Key)];
+        var routers = outside.Where(o => o.Value.Count > 1 || o.Value.First()[0] == '4' || !inside.Contains(o.Key)).Select(o => o.Key).ToHashSet();
+        if (Total > 0 && FindRouterUsed() is { } used) routers.Add(used);
+        return routers;
     }
 
     const string NoMac = "00:00:00:00:00:00";
@@ -249,6 +267,8 @@ public sealed class Network
         var ownMacs = addresses.Values.Where(a => own.Contains(a.Text) && a.Mac is not (null or NoMac)).Select(a => a.Mac!).ToHashSet();
         var belongs = new Dictionary<string, string>();
         var devices = new Dictionary<string, Device>();
+        // Some captures have no MACs, so then the router goes by its address.
+        var used = FindRouterUsed() ?? routerAddresses.FirstOrDefault();
         foreach (var (text, a) in addresses)
         {
             var mac = a.Mac == NoMac ? null : a.Mac;
@@ -260,10 +280,12 @@ public sealed class Network
             else if (own.Contains(text) || isOwnMac && !isRouter) (id, kind) = ("self", DeviceKind.Self);
             else if (isRouter)
             {
-                var mine = a.IsLocal && (a.Net == null || a.Arp || subnets.Contains(a.Net)
-                    || text.StartsWith("fe80:", StringComparison.OrdinalIgnoreCase));
+                var mine = routerAddresses.Contains(text) || a.Net != null && ownNetworks.Contains(a.Net)
+                    || a.IsLocal && (a.Net == null || a.Arp || subnets.Contains(a.Net)
+                        || text.StartsWith("fe80:", StringComparison.OrdinalIgnoreCase));
                 (id, kind) = !mine ? (text, DeviceKind.Remote) : isOwnMac ? ("self", DeviceKind.Self) : (mac!, DeviceKind.Router);
             }
+            else if (mac == null && routerAddresses.Contains(text)) (id, kind) = (used!, DeviceKind.Router);
             else if (a.IsLocal || mac != null) (id, kind) = (mac ?? text, DeviceKind.Device);
             else (id, kind) = (text, DeviceKind.Remote);
 
@@ -275,6 +297,7 @@ public sealed class Network
                 device.Gateway = isOwnMac ? "self" : mac;
                 device.Mac = null;
             }
+            else if (kind == DeviceKind.Remote) device.Gateway = used;
             if (a.Net != null) device.Addresses.Add(text);
             device.Sent += a.Sent;
             device.Received += a.Received;
@@ -284,6 +307,13 @@ public sealed class Network
         // A router that only passes traffic on has no address of its own to show.
         foreach (var mac in routers.Where(m => !ownMacs.Contains(m)))
             devices.TryAdd(mac, new Device { Id = mac, Kind = DeviceKind.Router, Mac = mac });
+        // The one this computer uses is there even while it has nothing to do.
+        if (Total > 0 && used != null && !ownMacs.Contains(used) && (routers.Contains(used) || routers.Count == 0))
+        {
+            if (!devices.TryGetValue(used, out var router))
+                devices[used] = router = new Device { Id = used, Kind = DeviceKind.Router };
+            router.Addresses.AddRange(routerAddresses.Where(a => !belongs.ContainsKey(a)));
+        }
         foreach (var device in devices.Values) SetLabel(device);
         return (belongs, devices);
     }
