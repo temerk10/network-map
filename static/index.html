@@ -36,7 +36,13 @@
     <div id="tip" hidden></div>
   </section>
 
-  <section id="packets" aria-label="Packet list">
+  <section id="packets" aria-label="Packets and warnings">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-packets" aria-controls="packet-view" aria-selected="true">Packets</button>
+      <button role="tab" id="tab-findings" aria-controls="findings" aria-selected="false">Warnings</button>
+    </div>
+    <div id="findings" role="tabpanel" aria-labelledby="tab-findings" hidden></div>
+    <div id="packet-view" role="tabpanel" aria-labelledby="tab-packets">
     <div class="bar">
       <label for="filter" class="hidden-label">Filter packets</label>
       <input id="filter" type="search" placeholder="Filter: dns, 192.168.1.5, port:443, -arp" autocomplete="off" spellcheck="false">
@@ -50,6 +56,7 @@
         <thead><tr><th class="number">No.</th><th class="number">Time (s)</th><th>From</th><th>To</th><th>Protocol</th><th class="number">Bytes</th><th>What it does</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
+    </div>
     </div>
   </section>
 

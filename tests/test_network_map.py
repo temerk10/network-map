@@ -180,6 +180,177 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(network.total, 6000)
 
 
+A, B, C = demo.LAPTOP, demo.DEVICES["web-server"], demo.DEVICES["file-server"]
+SITE = demo.site("www.example.com")
+
+
+def dhcp_offer(server):
+    body = bytearray(demo.dhcp_request(A, "x"))
+    body[0], body[242] = 2, 2
+    return demo.udp(server, 67, A, 68, bytes(body))
+
+
+def login_request(user):
+    return b"GET / HTTP/1.1\r\nAuthorization: Basic " + user + b"\r\n\r\n"
+
+
+def warnings(timed, own=(), speed=0):
+    """Feed (time, packet) pairs in, and return {rule: finding}."""
+    network = Network()
+    network.reset(own, "me" if own else "", speed)
+    for when, data in timed:
+        network.add(packet(data, when=1000 + when))
+    network.map()  # Fills in the names, so mistakes in the texts show up here.
+    return {f.rule: f for f in network.watcher.findings.values()}
+
+
+class WarningTests(unittest.TestCase):
+    def syn(self, src, dst, port, source=40000):
+        return demo.tcp(src, source, dst, port, demo.SYN)
+
+    def transfer(self, packets, lose_every=0, gap=0.01):
+        now, talk = 0, demo.Conversation(random.Random(4), A, C, 445)
+        for data in talk.open():
+            yield now, data
+        for number in range(packets):
+            now += gap
+            seq, ack = talk.next[False], talk.next[True]
+            yield now, talk.send(False, bytes(1000))
+            if lose_every and number % lose_every == 0:
+                now += gap
+                yield now, talk.again(False, seq, ack, bytes(1000))
+
+    def test_ordinary_traffic_is_quiet(self):
+        rng, timed, now = random.Random(5), [], 0
+        for data in demo.opening():
+            timed.append((now, data))
+        login = demo.Conversation(rng, A, B, 22)
+        for _ in range(600):
+            for data in demo.activity(rng, login):
+                now += 0.01
+                timed.append((now, data))
+        self.assertEqual(warnings(timed, demo.OWN_ADDRESSES, 10**9), {})
+
+    def test_scan_and_sweep(self):
+        found = warnings((i / 10, self.syn(A, B, 100 + i)) for i in range(20))
+        self.assertEqual((set(found), found["scan"].level), ({"scan"}, "high"))
+        # Spread over a long time, the same number isn't a scan.
+        self.assertEqual(warnings((i * 10, self.syn(A, B, 100 + i)) for i in range(20)), {})
+        found = warnings((i / 10, demo.arp(A, ("192.168.10.%d" % (i + 100), B[1])))
+                         for i in range(40))
+        self.assertEqual(set(found), {"sweep"})
+
+    def test_many_websites_are_not_a_sweep(self):
+        self.assertEqual(warnings(
+            (i / 10, self.syn(A, ("198.51.100.%d" % i, demo.ROUTER[1]), 443))
+            for i in range(1, 100)), {})
+
+    def test_password_guessing(self):
+        found = warnings((i, self.syn(A, B, 22, 40000 + i)) for i in range(15))
+        self.assertEqual(set(found), {"login"})
+
+    def test_flood_of_connections(self):
+        flood = [(i / 500, self.syn(("198.51.%d.%d" % (i // 250, i % 250 + 1), demo.ROUTER[1]),
+                                    B, 80)) for i in range(1000)]
+        self.assertEqual(set(warnings(flood)), {"flood"})
+        busy = []
+        for i in range(1000):
+            talk = demo.Conversation(random.Random(i), SITE, B, 80)
+            busy += [(i / 500, data) for data in talk.open()]
+        self.assertNotIn("flood", warnings(busy))
+
+    def test_address_takeover(self):
+        fake = (demo.ROUTER[0], C[1])
+        real, false = demo.arp(demo.ROUTER, A, True), demo.arp(fake, A, True)
+        self.assertEqual(warnings([(0, real), (1, real)]), {})
+        self.assertEqual(warnings([(0, real), (1, false)])["arp"].level, "medium")
+        self.assertEqual(warnings([(0, real), (1, false), (2, real)])["arp"].level, "high")
+        self.assertEqual(warnings([(0, real), (900, false)]), {})
+
+    def test_two_dhcp_servers(self):
+        self.assertEqual(warnings([(0, dhcp_offer(demo.ROUTER)), (1, dhcp_offer(demo.ROUTER))]), {})
+        self.assertEqual(set(warnings([(0, dhcp_offer(demo.ROUTER)), (1, dhcp_offer(B))])),
+                         {"dhcp"})
+
+    def test_unencrypted_passwords_are_reported_but_not_shown(self):
+        for port, payload in ((21, b"PASS secret1\r\n"), (80, login_request(b"secret1"))):
+            found = warnings([(0, demo.tcp(A, 40000, B, port, payload=payload))])
+            self.assertEqual((found["clear"].src, found["clear"].dst), (A[0], B[0]))
+            self.assertNotIn("secret1", found["clear"].seen)
+        found = warnings([(0, demo.tcp(B, 23, A, 40000, payload=b"Password: "))])
+        self.assertEqual((found["clear"].src, found["clear"].dst), (A[0], B[0]))
+
+    def test_odd_names(self):
+        timed = [(i, demo.udp(A, 5000 + i, demo.ROUTER, 53, demo.dns(
+            "%s%040d.t.example.com" % ("x" * 10, i)))) for i in range(40)]
+        self.assertEqual(set(warnings(timed)), {"names"})
+
+    def test_lost_packets(self):
+        self.assertEqual(warnings(self.transfer(400)), {})
+        self.assertEqual(warnings(self.transfer(1000, 100)), {})
+        self.assertEqual(warnings(self.transfer(400, 20))["resent"].level, "medium")
+        self.assertEqual(warnings(self.transfer(400, 5))["resent"].level, "high")
+
+    def test_order_and_duplicates_are_not_loss(self):
+        def part(number):
+            return demo.tcp(A, 40000, B, 80, payload=bytes(1000), seq=1 + number * 1000)
+        swapped, doubled = [], []
+        for i in range(0, 200, 2):
+            swapped += [(i / 100, part(i + 1)), (i / 100 + 0.0005, part(i))]
+            doubled += [(i / 100, part(i)), (i / 100 + 0.0001, part(i))]
+        self.assertEqual(warnings(swapped), {})
+        self.assertEqual(warnings(doubled), {})
+        # Quick repairs on a fast network: the gap is filled while other data goes past.
+        fast = []
+        for start in range(0, 200, 10):
+            order = [n for n in range(10) if n != 2] + [2]
+            fast += [((start + at) / 10000, part(start + n)) for at, n in enumerate(order)]
+        self.assertEqual(set(warnings(fast)), {"resent"})
+
+    def test_sequence_numbers_that_start_over(self):
+        size, first = 1000, 2**32 - 5000
+        self.assertEqual(warnings(
+            (i / 100, demo.tcp(A, 40000, B, 80, payload=bytes(size),
+                               seq=(first + i * size) % 2**32)) for i in range(100)), {})
+
+    def test_full_buffer(self):
+        frame = bytearray(demo.tcp(A, 40000, B, 80, demo.ACK))
+        frame[48:50] = b"\0\0"
+        self.assertEqual(set(warnings((i, bytes(frame)) for i in range(6))), {"buffer"})
+
+    def test_slow_and_silent_services(self):
+        def answers(delay):
+            for i in range(8):
+                yield i, self.syn(A, SITE, 443, 40000 + i)
+                yield i + delay, demo.tcp(SITE, 443, A, 40000 + i, demo.SYN_ACK)
+        self.assertEqual(warnings(answers(0.05)), {})
+        self.assertEqual(set(warnings(answers(0.6))), {"slow"})
+        lookups = []
+        for i in range(8):
+            lookups += [(i, demo.udp(A, 5000, demo.ROUTER, 53, demo.dns("a.example.com", None, i))),
+                        (i + 0.5, demo.udp(demo.ROUTER, 53, A, 5000,
+                                           demo.dns("a.example.com", "192.0.2.1", i)))]
+        self.assertEqual(set(warnings(lookups)), {"slow-dns"})
+        self.assertEqual(set(warnings((i, self.syn(A, B, 443)) for i in range(8))), {"silent"})
+
+    def test_full_card_and_broadcast_storm(self):
+        busy = list(self.transfer(1000))  # About 0.8 Mbit/s for ten seconds.
+        self.assertEqual(set(warnings(busy, speed=9 * 10**5)), {"full"})
+        self.assertEqual(warnings(busy, speed=10**7), {})
+        storm = ((i / 1000, demo.udp(A, 137, demo.everyone(), 137, b"")) for i in range(5000))
+        self.assertEqual(set(warnings(storm)), {"storm"})
+
+    def test_badges_and_filter_target(self):
+        network = Network()
+        for i in range(20):
+            network.add(packet(self.syn(A, B, 100 + i), when=1000 + i / 10))
+        result = network.map()
+        finding = result["findings"][0]
+        self.assertEqual((finding["device"], finding["peer"]), (A[1], B[1]))
+        self.assertEqual({d["id"]: d["warning"] for d in result["devices"]}, {A[1]: 2, B[1]: 0})
+        self.assertIn(A[0], finding["seen"])
+
+
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.source = network_map.Source(filled(sample(200)))

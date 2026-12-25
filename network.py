@@ -3,6 +3,7 @@ import ipaddress
 import threading
 from collections import Counter, deque
 
+from findings import ADVICE, HIGH, Watcher
 from packets import EVERYONE, GROUP_OF, OTHER, PORTS
 
 MAX_PACKETS = 200000            # Older packets leave the list, but still count on the map.
@@ -65,7 +66,7 @@ class Network:
         self.generation = 0
         self.reset()
 
-    def reset(self, own_addresses=(), own_name=""):
+    def reset(self, own_addresses=(), own_name="", speed=0):
         """Forget everything. own_addresses are those of the computer running this."""
         with self.lock:
             self.generation += 1
@@ -79,6 +80,7 @@ class Network:
             self.services = {}   # (address, port) -> protocol recognized on a port of its own.
             self.own = set(own_addresses)
             self.own_name = own_name
+            self.watcher = Watcher(self.own, speed)
 
     # Adding packets
 
@@ -105,6 +107,9 @@ class Network:
                     del self.names[next(iter(self.names))]
             self._recognize(packet)
             self._count(packet)
+            target = self.addresses.get(packet.dst)
+            packet.dst_local = bool(target and target.local)
+            self.watcher.add(packet)
 
     def _recognize(self, p):
         """Name the rest of a conversation after a packet that showed what it is."""
@@ -243,6 +248,7 @@ class Network:
         """The devices and links to draw: the busiest lately, or the busiest overall."""
         with self.lock:
             belongs, devices = self._devices()
+            findings = self._findings(belongs)
 
             def rank(device):
                 return device["sent"] + device["received"] if by_total else device["score"]
@@ -286,9 +292,31 @@ class Network:
             item["protos"] = item["protos"].most_common(6)
             result.append(item)
         for device in shown.values():
+            device["warning"] = max(
+                (f["level"] == HIGH) + 1 for f in findings if f["device"] == device["id"]
+            ) if any(f["device"] == device["id"] for f in findings) else 0
             device["address_count"] = len(device["addresses"])
             device["addresses"] = device["addresses"][:8]
-        return {"devices": list(shown.values()), "links": result, "hidden": hidden}
+        return {"devices": list(shown.values()), "links": result, "hidden": hidden,
+                "findings": findings}
+
+    def _findings(self, belongs):
+        """The warnings, worst and newest first, with names in place of addresses."""
+        found = []
+        for number, f in enumerate(self.watcher.findings.values()):
+            names = {"src": self._name(f.src) if f.src else "",
+                     "dst": "everyone" if f.dst == EVERYONE
+                     else self._name(f.dst) if f.dst else ""}
+            found.append({
+                "id": number, "kind": f.kind, "level": f.level,
+                "title": f.title.format(**names), "seen": f.seen.format(**names),
+                "advice": ADVICE[f.rule].format(**names),
+                # Badges go on the device to look at first.
+                "device": belongs.get(f.src or f.dst), "peer": belongs.get(f.dst if f.src else None),
+                "first": round(max(0, f.first - self.first_time), 1),
+                "last": round(max(0, f.last - self.first_time), 1)})
+        found.sort(key=lambda f: (f["level"] != HIGH, -f["last"]))
+        return found
 
     # The packet list
 

@@ -50,7 +50,8 @@ class Packet:
 
     __slots__ = ("id", "time", "link", "length", "data", "src", "dst", "dst_shown",
                  "src_mac", "dst_mac", "sport", "dport", "proto", "info", "names",
-                 "is_arp", "layers")
+                 "is_arp", "layers", "flags", "seq", "window", "size", "arp_request",
+                 "arp_target", "dns", "dhcp_server", "clear_login", "dst_local")
 
     def __init__(self, when, link, length, data, detail=False):
         self.id = 0
@@ -66,6 +67,14 @@ class Packet:
         self.names = []      # (address or MAC, name) pairs learned from this packet.
         self.is_arp = False
         self.layers = [] if detail else None
+        # What the checks in findings.py need.
+        self.flags = self.seq = self.window = None  # TCP only.
+        self.size = 0               # Bytes of TCP data, also when they weren't all stored.
+        self.arp_request, self.arp_target = False, None
+        self.dns = None             # (number, whether it is an answer, name)
+        self.dhcp_server = False
+        self.clear_login = None     # The protocol, when a password was sent unencrypted.
+        self.dst_local = False      # Filled in by network.py.
         try:
             _decode_link(self)
         except (IndexError, struct.error, ValueError):
@@ -158,6 +167,7 @@ def _decode_arp(p, data):
     operation = struct.unpack_from("!H", data, 6)[0]
     sender_mac, sender = mac_text(data[8:14]), socket.inet_ntoa(data[14:18])
     target = socket.inet_ntoa(data[24:28])
+    p.arp_request, p.arp_target = operation == 1, target
     if sender != "0.0.0.0":
         p.src, p.src_mac = sender, sender_mac
     if operation == 1:
@@ -193,6 +203,7 @@ def _decode_ipv4(p, data):
         p.proto = IP_PROTOCOLS.get(number, "IP")
         p.info = "Later part of a split packet"
         return
+    p.size = max(0, total - size) if total else len(payload)
     _decode_transport(p, number, payload)
 
 
@@ -204,7 +215,7 @@ def _decode_ipv6(p, data):
     _set_addresses(p, socket.inet_ntop(socket.AF_INET6, data[8:24]),
                    socket.inet_ntop(socket.AF_INET6, data[24:40]), data[24] == 0xFF)
     payload = data[40:40 + total] if total else data[40:]
-    split = False
+    split, headers = False, 0
     while number in (0, 43, 44, 60):
         _need(payload, 8)
         if number == 44:
@@ -212,6 +223,7 @@ def _decode_ipv6(p, data):
             size = 8
         else:
             size = (payload[1] + 1) * 8
+        headers += size
         number, payload = payload[0], payload[size:]
     p.layer("IPv6", ("From", p.src), ("To", p.dst_shown), ("Hop limit", hops),
             ("Protocol", IP_PROTOCOLS.get(number, number)), ("Length", total))
@@ -219,6 +231,7 @@ def _decode_ipv6(p, data):
         p.proto = IP_PROTOCOLS.get(number, "IP")
         p.info = "Later part of a split packet"
         return
+    p.size = max(0, total - headers) if total else len(payload)
     _decode_transport(p, number, payload)
 
 
@@ -254,6 +267,8 @@ def _decode_tcp(p, data):
     flags = " ".join(name for bit, name in TCP_FLAGS if data[13] & bit)
     window = struct.unpack_from("!H", data, 14)[0]
     payload = data[size:]
+    p.flags, p.seq, p.window = data[13], sequence, window
+    p.size = max(0, p.size - size)
     p.proto = _port_name(p) or "TCP"
     p.layer("TCP", ("From port", p.sport), ("To port", p.dport), ("Flags", flags or "none"),
             ("Sequence", sequence), ("Acknowledgment", ack), ("Window", window),
@@ -280,6 +295,10 @@ def _decode_tcp(p, data):
         p.info = "Says hello: " + clean(payload[:80].split(b"\r")[0].split(b"\n")[0])
     elif 53 in (p.sport, p.dport) and len(payload) > 2:
         _decode_dns(p, payload[2:])
+    elif p.dport == 21 and payload[:5].upper() == b"PASS ":
+        p.info, p.clear_login = "Sends a password", "FTP"
+    elif p.sport == 23 and b"assword:" in payload:
+        p.info, p.clear_login = "Asks for a password", "Telnet"
 
 
 def _decode_udp(p, data):
@@ -333,6 +352,8 @@ def _decode_http(p, data):
     for line in lines[1:]:
         name, _, value = line.partition(b":")
         fields.append((clean(name), clean(value.strip())))
+        if name.lower() == b"authorization" and value.strip()[:6].lower() == b"basic ":
+            p.clear_login = "HTTP"
         if name.lower() == b"host" and not data.startswith(b"HTTP/"):
             host = clean(value.strip()).split(":")[0]
             if host and p.dst != EVERYONE and not host.replace(".", "").isdigit():
@@ -357,7 +378,7 @@ def _dns_name(data, offset):
 
 def _decode_dns(p, data):
     _need(data, 12)
-    _, flags, questions, answers = struct.unpack_from("!HHHH", data)
+    number, flags, questions, answers = struct.unpack_from("!HHHH", data)
     reply = flags & 0x8000
     offset, asked, kinds = 12, [], []
     for _ in range(questions):
@@ -366,6 +387,8 @@ def _decode_dns(p, data):
         offset += 4
         asked.append(name)
         kinds.append(DNS_TYPES.get(kind, str(kind)))
+    if p.proto == "DNS" and asked:
+        p.dns = number, bool(reply), asked[0]
     if not reply:
         p.info = "Asks for {} ({})".format(asked[0], kinds[0]) if asked else "Question"
     elif flags & 15:
@@ -422,6 +445,7 @@ def _decode_dhcp(p, data):
         p.info += ": gives {} to {}".format(given, client)
     elif name:
         p.info += " from " + name
+    p.dhcp_server = data[0] == 2 and kind in (2, 5)
     if name and data[0] == 1:
         p.names.append((client, name))
     if p.src == "0.0.0.0" and p.src_mac:

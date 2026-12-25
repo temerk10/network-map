@@ -21,6 +21,7 @@ let state = null;        // The latest answer from the server.
 let generation = null;   // Changes when a new capture begins.
 let lastId = 0;
 let chosen = null;       // {device, peer, label} picked on the map.
+let findingId = null;    // The warning shown in the details.
 let packetId = null;     // The packet shown in the details.
 let filterVersion = 0;
 
@@ -104,7 +105,10 @@ function makeDevice(data) {
   const label = svg("text");
   const note = svg("text", { class: "note" });
   group.append(label, note);
-  const node = { data, group, label, note, big, x: null };
+  const badge = svg("g", { class: "badge", transform: `translate(${big * 0.72} ${-big * 0.72})` });
+  badge.append(svg("circle", { r: 8.5 }), svg("text", { y: 4, "text-anchor": "middle" }, "!"));
+  group.append(badge);
+  const node = { data, group, label, note, badge, big, x: null };
   const pick = () => choose({ device: node.data.id, label: node.data.label });
   group.addEventListener("click", pick);
   group.addEventListener("keydown", (event) => {
@@ -120,8 +124,10 @@ function updateDevice(node, data) {
   node.data = data;
   node.group.setAttribute("class", "device " + data.kind
     + (chosen && (chosen.device === data.id || chosen.peer === data.id) ? " chosen" : ""));
-  node.group.setAttribute("aria-label", [data.label, data.note].filter(Boolean).join(", "));
+  node.group.setAttribute("aria-label", [data.label, data.note, data.warning && "has a warning"].filter(Boolean).join(", "));
   node.label.textContent = short(data.label, 28);
+  node.badge.setAttribute("class", data.warning === 2 ? "badge high" : "badge");
+  node.badge.setAttribute("visibility", data.warning ? "visible" : "hidden");
   node.note.textContent = short(data.note || "", 34);
 }
 
@@ -354,8 +360,9 @@ function hideTip() { $("tip").hidden = true; }
 
 // Choosing something on the map
 
-function choose(what) {
-  const same = chosen && what && chosen.device === what.device && chosen.peer === what.peer;
+function choose(what, finding = null) {
+  findingId = finding;
+  const same = finding === null && chosen && what && chosen.device === what.device && chosen.peer === what.peer;
   chosen = same ? null : what;
   packetId = null;
   $("chosen").hidden = !chosen;
@@ -375,6 +382,7 @@ function facts(pairs) {
 
 function showChosen() {
   if (packetId !== null) return;
+  if (findingId !== null) { showFinding(); return; }
   const box = $("details");
   if (!chosen) {
     box.replaceChildren(el("p", { className: "muted",
@@ -398,6 +406,7 @@ function showChosen() {
   if (!node) return;
   const data = node.data;
   const extra = data.address_count - data.addresses.length;
+  const warnings = state.map.findings.filter((f) => f.device === data.id || f.peer === data.id);
   const peers = mine.map(({ data: d }) => [labelOf(d.a === data.id ? d.b : d.a),
     `${size(d.bytes[0] + d.bytes[1])}, ${d.protos.slice(0, 3).map(([name]) => name).join(", ")}`]);
   box.replaceChildren(el("h2", { textContent: data.label }), facts([
@@ -407,8 +416,74 @@ function showChosen() {
     ["Sent", size(data.sent)], ["Received", size(data.received)],
     ["Packets", data.packets.toLocaleString()],
   ]));
+  if (warnings.length) {
+    box.append(el("h3", { textContent: "Warnings" }),
+      ...warnings.map((finding) => el("p", {}, levelMark(finding), " ", finding.title)));
+  }
   if (peers.length) box.append(el("h3", { textContent: "Talks to" }), facts(peers));
 }
+
+// Warnings
+
+const LEVELS = { high: "Serious", medium: "Worth a look" };
+
+function levelMark(finding) {
+  return el("span", { className: "level " + finding.level, textContent: LEVELS[finding.level] });
+}
+
+function listFindings(findings) {
+  const serious = findings.filter((f) => f.level === "high").length;
+  $("tab-findings").textContent = findings.length
+    ? `Warnings (${findings.length}${serious ? `, ${serious} serious` : ""})` : "Warnings";
+  const text = JSON.stringify([findings, findingId]);
+  if (text === listFindings.last) return;  // Redrawing would take the keyboard focus away.
+  listFindings.last = text;
+  const focused = document.activeElement && document.activeElement.dataset.finding;
+  if (!findings.length) {
+    $("findings").replaceChildren(el("p", { className: "muted",
+      textContent: "Nothing has stood out so far. That is a good sign, but it isn't proof that the network is safe." }));
+    return;
+  }
+  $("findings").replaceChildren(...findings.map((finding) => {
+    const row = el("button", { className: "finding" + (finding.id === findingId ? " chosen" : "") },
+      levelMark(finding),
+      el("span", {}, el("b", { textContent: finding.title }), finding.seen),
+      el("span", { className: "muted", textContent: finding.kind === "attack" ? "Possible attack or risk" : "Bottleneck" }));
+    row.dataset.finding = finding.id;
+    row.addEventListener("click", () => choose(finding.device ? {
+      device: finding.device, peer: finding.peer || undefined,
+      label: labelOf(finding.device) + (finding.peer ? ` and ${labelOf(finding.peer)}` : ""),
+    } : null, finding.id));
+    return row;
+  }));
+  if (focused) {
+    const row = $("findings").querySelector(`[data-finding="${focused}"]`);
+    if (row) row.focus();
+  }
+}
+
+function showFinding() {
+  const finding = state.map.findings.find((f) => f.id === findingId);
+  if (!finding) return;
+  const text = JSON.stringify(finding);
+  if ($("details").dataset.shown === text && $("details").querySelector(".level")) return;
+  const show = el("button", { textContent: "Show the packets" });
+  show.addEventListener("click", () => openTab("packets"));
+  $("details").replaceChildren(el("h2", { textContent: finding.title }), levelMark(finding),
+    el("h3", { textContent: "What was seen" }), el("p", { textContent: finding.seen }),
+    el("p", { className: "muted", textContent: `From ${finding.first} s to ${finding.last} s.` }),
+    el("h3", { textContent: "What to do" }), el("p", { textContent: finding.advice }), show);
+  $("details").dataset.shown = text;
+}
+
+function openTab(name) {
+  for (const [tab, panel] of [["packets", "packet-view"], ["findings", "findings"]]) {
+    $("tab-" + tab).setAttribute("aria-selected", tab === name);
+    $(panel).hidden = tab !== name;
+  }
+}
+$("tab-packets").addEventListener("click", () => openTab("packets"));
+$("tab-findings").addEventListener("click", () => openTab("findings"));
 
 // The packet list
 
@@ -556,6 +631,7 @@ async function update(fresh = false) {
         order = [];
         packetId = null;
         chosen = null;
+        findingId = null;
         $("chosen").hidden = true;
       }
       state = answer;
@@ -563,6 +639,7 @@ async function update(fresh = false) {
       lastId = answer.last_id;
       updateMap(answer.map, answer.status.mode === "file");
       showStatus();
+      listFindings(answer.map.findings);
       showChosen();
       if (answer.status.error !== update.error) {
         update.error = answer.status.error;
