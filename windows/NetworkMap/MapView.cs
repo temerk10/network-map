@@ -56,6 +56,7 @@ public sealed partial class MapView : Canvas
     readonly List<Dot> dots = [];
     readonly Canvas lineLayer = new(), dotLayer = new() { IsHitTestVisible = false }, nodeLayer = new();
     readonly TextBlock inside = Heading("Your network"), outside = Heading("Internet and other networks");
+    readonly TextBlock hint = new() { Visibility = Visibility.Collapsed, TextAlignment = TextAlignment.Center };
     readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
     readonly bool animate = new UISettings().AnimationsEnabled;
     Choice? chosen;
@@ -63,9 +64,12 @@ public sealed partial class MapView : Canvas
 
     public event Action<Choice>? Chosen;
 
+    /// <summary>What to say while there is nothing outside your network to show.</summary>
+    public string Hint { set => hint.Text = value; }
+
     public MapView()
     {
-        foreach (var child in new UIElement[] { inside, outside, lineLayer, dotLayer, nodeLayer }) Children.Add(child);
+        foreach (var child in new UIElement[] { inside, outside, hint, lineLayer, dotLayer, nodeLayer }) Children.Add(child);
         SizeChanged += (_, _) =>
         {
             Clip = new RectangleGeometry { Rect = new Rect(0, 0, ActualWidth, ActualHeight) };
@@ -96,7 +100,7 @@ public sealed partial class MapView : Canvas
         lineLayer.Children.Clear();
         dotLayer.Children.Clear();
         nodeLayer.Children.Clear();
-        inside.Visibility = outside.Visibility = Visibility.Collapsed;
+        inside.Visibility = outside.Visibility = hint.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Show the latest map. whole is true for a saved file, where nothing moves.</summary>
@@ -232,16 +236,19 @@ public sealed partial class MapView : Canvas
         }
 
         PlaceHeading(inside, middle - reach - 35, shown.Count > 0);
-        PlaceHeading(outside, middle + reach + 35, shown.Any(n => n.Device.Kind == DeviceKind.Remote));
+        var anyOutside = shown.Any(n => n.Device.Kind == DeviceKind.Remote);
+        PlaceHeading(outside, middle + reach + 35, anyOutside);
+        PlaceHeading(hint, middle + reach + 35, !anyOutside && shown.Count > 0 && hint.Text != "", center - 20);
+        hint.Foreground = Theme("TextFillColorSecondaryBrush");
         foreach (var line in lines.Values) Draw(line);
     }
 
-    static void PlaceHeading(TextBlock heading, double x, bool visible)
+    static void PlaceHeading(TextBlock heading, double x, bool visible, double y = 10)
     {
         heading.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         heading.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         SetLeft(heading, x - heading.DesiredSize.Width / 2);
-        SetTop(heading, 10);
+        SetTop(heading, y);
     }
 
     static void Place(Node node)

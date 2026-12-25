@@ -41,8 +41,54 @@ MAX_UPLOAD = 512 * 1024 * 1024
 SIOCGIFADDR = 0x8915
 
 
+def default_routers():
+    """Return {card: [addresses of its router]}, starting with the card used for the internet.
+
+    A card without a router address, such as most VPNs, has an empty list.
+    """
+    routes = []
+    try:
+        with open("/proc/net/route") as table:
+            for line in list(table)[1:]:
+                card, target, router, _, _, _, metric, mask = line.split()[:8]
+                if int(target, 16) == int(mask, 16) == 0:
+                    address = socket.inet_ntoa(struct.pack("=I", int(router, 16)))
+                    routes.append((4, int(metric), card, address))
+    except (OSError, ValueError):
+        pass
+    try:
+        with open("/proc/net/ipv6_route") as table:
+            for line in table:
+                target, size, _, _, router, metric, _, _, _, card = line.split()
+                if int(target, 16) == int(size, 16) == 0 and card != "lo":
+                    address = socket.inet_ntop(socket.AF_INET6, bytes.fromhex(router))
+                    routes.append((6, int(metric, 16), card, address))
+    except (OSError, ValueError):
+        pass
+    found = {}
+    for _, _, card, address in sorted(routes):
+        known = found.setdefault(card, [])
+        if address not in ("0.0.0.0", "::") and address not in known:
+            known.append(address)
+    return found
+
+
+def mac_of(address, card):
+    """The MAC of a device this computer has talked to, or None. This asks nobody."""
+    try:
+        with open("/proc/net/arp") as table:
+            for line in table:
+                words = line.split()
+                if words[0] == address and words[-1] == card and int(words[2], 16) & 2:
+                    return words[3].lower()
+    except OSError:
+        pass
+    return None
+
+
 def interfaces():
-    """List the network cards, busiest first, with their addresses."""
+    """List the network cards with their addresses: the one for the internet, then the busiest."""
+    internet = next(iter(default_routers()), None)
     six = {}
     try:
         with open("/proc/net/if_inet6") as table:
@@ -65,7 +111,8 @@ def interfaces():
             found.append({"name": name, "addresses": addresses + six.get(name, []),
                           "up": _read(folder, "operstate") in ("up", "unknown"),
                           "received": int(_read(folder, "statistics/rx_bytes") or 0)})
-    found.sort(key=lambda i: (i["name"] == "lo", not i["up"], not i["addresses"],
+    found.sort(key=lambda i: (i["name"] == "lo", not i["up"], i["name"] != internet,
+                              not i["addresses"],
                               -i["received"]))
     return found
 
@@ -97,7 +144,8 @@ class Source:
         self.helper_ready = threading.Event()
         self.lock = threading.Lock()
         self.sample_stop = None
-        self.status = {"mode": "idle", "title": "", "error": "", "dropped": 0}
+        self.status = {"mode": "idle", "title": "", "error": "", "dropped": 0,
+                       "internet": None}
 
     def set(self, **changes):
         self.status = dict(self.status, **changes)
@@ -149,10 +197,14 @@ class Source:
                 self.helper_ready.set()
             elif note["event"] == "started":
                 link = note["link"]
+                card, routers = note["interface"], default_routers()
                 own = [a for i in interfaces() for a in i["addresses"]]
-                self.network.reset(own, socket.gethostname().split(".")[0],
-                                   card_speed(note["interface"]))
-                self.set(mode="live", title=note["interface"], error="", dropped=0)
+                mine = routers.get(card, [])
+                self.network.reset(own, socket.gethostname().split(".")[0], card_speed(card),
+                                   (mine, next(filter(None, (mac_of(a, card) for a in mine)),
+                                               None)))
+                self.set(mode="live", title=card, error="", dropped=0,
+                         internet=next(iter(routers), None))
             elif note["event"] == "dropped":
                 self.set(dropped=note["count"])
             elif note["event"] == "error":

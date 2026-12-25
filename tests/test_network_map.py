@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -191,6 +192,86 @@ class NetworkTests(unittest.TestCase):
         self.assertLessEqual(len(result["devices"]), 28)
         self.assertGreater(result["hidden"]["remote"], 4000)
         self.assertEqual(network.total, 6000)
+
+
+class RouterTests(unittest.TestCase):
+    """The router that the computer uses, as it is known from the system."""
+    IP, MAC = demo.ROUTER
+    GROUP = ("239.255.255.250", "01:00:5e:7f:ff:fa")
+
+    def devices(self, frames, router, link=1, own=demo.OWN_ADDRESSES):
+        network = Network()
+        network.reset(own, "me", 0, router)
+        for data in frames:
+            network.add(packet(data[14:] if link == 101 else data, link=link))
+        return {d["id"]: d for d in network.map()["devices"]}
+
+    def quiet(self, *senders):
+        return [demo.udp(sender, 50000, self.GROUP, 1900, b"M-SEARCH") for sender in senders]
+
+    def test_shown_without_any_outside_traffic(self):
+        frames = self.quiet(demo.DEVICES["db-server"], demo.ROUTER)
+        self.assertEqual(self.devices(frames, ((), None))[self.MAC]["kind"], "device")
+        for mac in (self.MAC, None):
+            found = self.devices(frames, ([self.IP], mac))
+            self.assertEqual(found[self.MAC]["kind"], "router")
+            self.assertEqual(found[self.MAC]["addresses"], [self.IP])
+            self.assertEqual(len(found), 3)
+
+    def test_shown_while_it_is_silent(self):
+        frames = self.quiet(demo.DEVICES["db-server"])
+        self.assertEqual(self.devices(frames, ([self.IP], self.MAC))[self.MAC]["note"], self.IP)
+        self.assertEqual(self.devices(frames, ([self.IP], None))[self.IP]["kind"], "router")
+        self.assertEqual(self.devices([], ([self.IP], self.MAC)), {})
+
+    def test_only_one_router_when_its_mac_is_learned_from_traffic(self):
+        frames = [demo.tcp(demo.LAPTOP, 40000, ("198.51.100.1", self.MAC), 443)]
+        found = self.devices(frames, ([self.IP], None))
+        self.assertEqual([d["id"] for d in found.values() if d["kind"] == "router"], [self.MAC])
+
+    def test_captures_without_macs(self):
+        frames = [demo.tcp(demo.LAPTOP, 40000, ("198.51.100.1", self.MAC), 443)]
+        for mac in (self.MAC, None):
+            found = self.devices(frames, ([self.IP], mac), link=101)
+            self.assertEqual(found["198.51.100.1"]["gateway"], mac or self.IP)
+            self.assertEqual(found[mac or self.IP]["kind"], "router")
+
+    def test_one_outside_ipv6_network_is_not_the_router_itself(self):
+        def six(src, dst):
+            macs = b"".join(bytes.fromhex(m.replace(":", "")) for m in (self.MAC, demo.LAPTOP[1]))
+            return (macs + b"\x86\xdd" + struct.pack("!IHBB", 6 << 28, 8, 17, 64)
+                    + socket.inet_pton(socket.AF_INET6, src)
+                    + socket.inet_pton(socket.AF_INET6, dst) + struct.pack("!HHHH", 9, 9, 8, 0))
+        me = "2001:db8:1::20"
+        frames = [demo.ping(demo.LAPTOP, demo.ROUTER), six(me, "2001:db8:2::1"),
+                  six(me, "2001:db8:1::1")]
+        found = self.devices(frames, ([self.IP], self.MAC), own=[demo.LAPTOP[0], me])
+        self.assertEqual(found["2001:db8:2::1"]["kind"], "remote")
+        self.assertEqual(found[self.MAC]["addresses"], [self.IP, "2001:db8:1::1"])
+
+    def test_what_the_system_says(self):
+        tables = {
+            "/proc/net/route": "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU\n"
+                               "wlan9 00000000 {0} 0003 0 0 600 00000000 0\n"
+                               "eth9 00000000 {1} 0003 0 0 100 00000000 0\n"
+                               "eth9 {1} 00000000 0001 0 0 100 {1} 0\n"
+                               "tun9 00000000 00000000 0001 0 0 900 00000000 0\n".format(*(
+                                   "%08X" % struct.unpack("=I", socket.inet_aton(a))
+                                   for a in ("192.168.1.254", "192.168.2.1"))),
+            "/proc/net/ipv6_route": "{0} 00 {0} 00 fe80{1}1 00000258 1 0 00000003 wlan9\n"
+                                    "{0} 00 {0} 00 {0} ffffffff 1 0 00200200 lo\n".format(
+                                        "0" * 32, "0" * 27),
+            "/proc/net/arp": "IP address HW type Flags HW address Mask Device\n"
+                             "192.168.1.254 0x1 0x2 02:00:00:00:00:FE * wlan9\n"
+                             "192.168.2.1 0x1 0x0 00:00:00:00:00:00 * eth9\n"}
+        with unittest.mock.patch("network_map.open", lambda path: io.StringIO(tables[path]),
+                                 create=True):
+            routers = network_map.default_routers()
+            self.assertEqual(list(routers.items()), [
+                ("eth9", ["192.168.2.1"]), ("wlan9", ["192.168.1.254", "fe80::1"]),
+                ("tun9", [])])
+            self.assertEqual(network_map.mac_of("192.168.1.254", "wlan9"), "02:00:00:00:00:fe")
+            self.assertIsNone(network_map.mac_of("192.168.2.1", "eth9"))
 
 
 A, B, C = demo.LAPTOP, demo.DEVICES["web-server"], demo.DEVICES["file-server"]

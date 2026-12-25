@@ -1,5 +1,5 @@
 // Prints what the Windows engine makes of capture files, for compare_engines.py.
-// Usage: NetworkMap.Check MANIFEST.json   (a list of {file, own, speed, filters, looked_up})
+// Usage: NetworkMap.Check MANIFEST.json   (a list of {file, own, speed, router, mac, filters, looked_up})
 using System.Text.Json;
 using NetworkMap.Core;
 
@@ -9,7 +9,8 @@ foreach (var item in manifest.RootElement.EnumerateArray())
 {
     var network = new Network();
     var own = item.GetProperty("own").EnumerateArray().Select(o => o.GetString()!).ToList();
-    network.Reset(own, own.Count > 0 ? "me" : "", item.GetProperty("speed").GetDouble());
+    network.Reset(own, own.Count > 0 ? "me" : "", item.GetProperty("speed").GetDouble(),
+        item.GetProperty("router").EnumerateArray().Select(a => a.GetString()!), item.GetProperty("mac").GetString());
     foreach (var name in item.GetProperty("looked_up").EnumerateObject()) network.SetLookedUp(name.Name, name.Value.GetString()!);
     var path = item.GetProperty("file").GetString()!;
     string? error = null;

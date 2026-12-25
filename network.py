@@ -67,8 +67,11 @@ class Network:
         self.looked_up = {}         # address -> name, filled in by lookup.py.
         self.reset()
 
-    def reset(self, own_addresses=(), own_name="", speed=0):
-        """Forget everything. own_addresses are those of the computer running this."""
+    def reset(self, own_addresses=(), own_name="", speed=0, router=((), None)):
+        """Forget everything. own_addresses are those of the computer running this.
+
+        router is the (addresses, MAC) of the router that this computer uses, if known.
+        """
         with self.lock:
             self.generation += 1
             self.packets = deque()
@@ -82,6 +85,9 @@ class Network:
             self.services = {}   # (address, port) -> protocol recognized on a port of its own.
             self.own = set(own_addresses)
             self.own_name = own_name
+            self.own_networks = {a.net for a in map(Address, self.own)
+                                 if a.net and a.net.version == 6}
+            self.router_addresses, self.router_mac = list(router[0]), router[1]
             self.watcher = Watcher(self.own, speed)
 
     # Adding packets
@@ -164,7 +170,10 @@ class Network:
     # Working out who is who
 
     def _find_routers(self):
-        """A card that carries traffic for several outside networks is a router."""
+        """The MACs of routers: the one this computer uses, and those seen at work.
+
+        A card that carries traffic for several outside networks is a router.
+        """
         outside, inside = {}, set()
         for a in self.addresses.values():
             if a.mac and a.local:
@@ -177,7 +186,15 @@ class Network:
             # One IPv6 network can also be the device's own public address.
             if len(nets) > 1 or only.version == 4 or mac not in inside:
                 routers.add(mac)
-        return routers
+        used = self._router_used()
+        return routers | {used} if used and self.total else routers
+
+    def _router_used(self):
+        """The MAC of the router that this computer uses, or None if it isn't known yet."""
+        seen = (self.addresses[text].mac for text in self.router_addresses
+                if text in self.addresses)
+        return self.router_mac or next(
+            (mac for mac in seen if mac and mac != "00:00:00:00:00:00"), None)
 
     def _devices(self):
         """Return {address: device id} and {device id: device}."""
@@ -187,6 +204,8 @@ class Network:
         own_macs = {a.mac for a in self.addresses.values() if a.text in self.own and a.mac}
         own_macs -= {None, "00:00:00:00:00:00"}
         belongs, devices = {}, {}
+        # Some captures have no MACs, so then the router goes by its address.
+        used = self._router_used() or (self.router_addresses or [None])[0]
         for text, a in self.addresses.items():
             mac = a.mac if a.mac != "00:00:00:00:00:00" else None
             is_mac = a.net is None
@@ -195,10 +214,13 @@ class Network:
             elif text in self.own or (mac and mac in own_macs and mac not in routers):
                 key, kind = "self", "self"
             elif mac in routers:
-                mine = a.local and (is_mac or a.arp or a.net in subnets
-                                    or text.lower().startswith("fe80:"))
+                mine = (text in self.router_addresses or a.net in self.own_networks
+                        or a.local and (is_mac or a.arp or a.net in subnets
+                                        or text.lower().startswith("fe80:")))
                 key, kind = ("self" if mac in own_macs else mac, "router") if mine \
                     else (text, "remote")
+            elif not mac and text in self.router_addresses:
+                key, kind = used, "router"
             elif a.local or mac:
                 key, kind = mac or text, "device"
             else:
@@ -214,6 +236,8 @@ class Network:
             if kind == "remote" and mac in routers:
                 device["gateway"] = "self" if mac in own_macs else mac
                 device["mac"] = None
+            elif kind == "remote" and used:
+                device["gateway"] = used
             if not is_mac:
                 device["addresses"].append(text)
             device["sent"] += a.sent
@@ -226,6 +250,12 @@ class Network:
             devices.setdefault(mac, {
                 "id": mac, "kind": "router", "addresses": [], "mac": mac, "score": 0.0,
                 "sent": 0, "received": 0, "packets": 0, "gateway": None})
+        # The one this computer uses is there even while it has nothing to do.
+        if self.total and used and used not in own_macs and (used in routers or not routers):
+            device = devices.setdefault(used, {
+                "id": used, "kind": "router", "addresses": [], "mac": None, "score": 0.0,
+                "sent": 0, "received": 0, "packets": 0, "gateway": None})
+            device["addresses"] += [t for t in self.router_addresses if t not in belongs]
         for device in devices.values():
             self._label(device)
         return belongs, devices

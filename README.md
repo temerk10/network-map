@@ -31,11 +31,11 @@ Double-click `NetworkMap.exe`. There is nothing to install, and it is a WinUI 3 
 
 - **First start:** Windows may say it "protected your PC", because the app isn't signed with a paid certificate. Choose **More info**, then **Run anyway**.
 - **Capturing:** install [Npcap](https://npcap.com/#download), the free driver that Wireshark uses. If you have Wireshark, you probably have it already.
-- **Without Npcap:** it still captures, but it needs admin rights, and only sees this computer's own IPv4 traffic, without the router.
+- **Without Npcap:** it still captures, but it needs admin rights, and only sees this computer's own IPv4 traffic.
 
 ## What it does
 
-- **Map:** shows who talks to whom, by way of which router. Thicker lines carry more traffic, and colors show the kind.
+- **Map:** shows who talks to whom, by way of which router. The router your computer uses is always there, and others appear once they pass traffic on. Thicker lines carry more traffic, and colors show the kind.
 - **Names:** devices and sites are named from the traffic itself (DHCP, DNS and secure connection requests). Outside addresses that are still nameless are looked up with DNS. See below.
 - **Warnings:** points out possible attacks and bottlenecks, says what was seen, and suggests what to do. See below.
 - **Details:** click a device, a line or a packet. A packet shows each layer and its raw bytes.
@@ -91,6 +91,7 @@ On a server without a desktop, connect with `ssh -L 8765:localhost:8765 yourserv
 ## Good to know
 
 - **Only capture on networks you own or have permission to monitor.** Saved captures can hold private data.
+- Outside addresses appear when something uses the internet. If that side stays empty, open a website, and check that you picked the network card that says so on the map.
 - A switch only sends you your own traffic and broadcasts. To see other devices talk to each other, capture on the router, or on a switch port that mirrors the others.
 - Encrypted traffic stays encrypted. You see who talks to whom and how much, not what is said.
 - It keeps the latest 200,000 packets, up to 128 MB. The map draws the 12 busiest on each side.

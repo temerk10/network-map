@@ -14,6 +14,9 @@ public sealed class Source(Network network) : IDisposable
     public Mode Mode { get; private set; }
     public string Title { get; private set; } = "";
     public string Error { get; private set; } = "";
+    /// <summary>The name of the card that this computer uses for the internet, if it is another one.</summary>
+    public string? OtherCard { get; private set; }
+    public bool IsOnlyLocal { get; private set; }
     public bool IsBasic { get; private set; }
     public long Dropped => capture?.Dropped ?? 0;
     public bool IsRunning => Mode is Mode.Live or Mode.Sample;
@@ -22,8 +25,12 @@ public sealed class Source(Network network) : IDisposable
     {
         Stop();
         var opened = Capture.Open(adapter);
-        var own = Adapter.GetAll().SelectMany(a => a.Addresses);
-        network.Reset(own, Environment.MachineName.ToLowerInvariant(), adapter.Speed);
+        var all = Adapter.GetAll();
+        var own = all.SelectMany(a => a.Addresses);
+        OtherCard = all.FirstOrDefault(a => a.IsInternet && a.Id != adapter.Id)?.Name;
+        IsOnlyLocal = adapter.IsLoopback;
+        network.Reset(own, Environment.MachineName.ToLowerInvariant(), adapter.Speed,
+            adapter.Routers, adapter.FindRouterMac());
         (capture, Mode, Title, Error, IsBasic) = (opened, Mode.Live, adapter.Name, "", opened is BasicCapture);
         opened.Failed += message =>
         {

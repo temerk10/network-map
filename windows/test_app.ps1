@@ -123,6 +123,11 @@ if ($Capture) {
     Open
     Press "Start"
     WaitFor "the capture to start" { (Status) -match "^Capturing on" }
+    $router = (Get-NetRoute -DestinationPrefix "0.0.0.0/0" | Sort-Object { $_.RouteMetric + $_.InterfaceMetric })[0].NextHop
+    WaitFor "the router $router" { $window.FindAll($tree::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.Name -match ", $([regex]::Escape($router))(,|$)|^Router, " } }
+    $window.FindAll($tree::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.Name -match [regex]::Escape($router) } | ForEach-Object { Write-Host "On the map: $($_.Current.Name)" }
     foreach ($site in "https://github.com", "https://www.nuget.org", "https://pypi.org") {
         try { Invoke-WebRequest $site -UseBasicParsing | Out-Null } catch { Write-Host "$site didn't answer" }
     }
