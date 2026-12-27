@@ -39,7 +39,7 @@ foreach (var item in manifest.RootElement.EnumerateArray())
         bytes = network.TotalBytes,
         maps = new[] { false, true }.Select(byTotal => ShowMap(network.GetMap(byTotal))),
         rows = item.GetProperty("filters").EnumerateArray().Select(f =>
-            ShowRows(network.GetRows(f[0].GetString()!, f[1].GetString(), f[2].GetString()))),
+            ShowRows(network.GetRows(f[0].GetString()!, f[1].GetString(), f[2].GetString(), way: Enum.Parse<Way>(f[3].GetString()!)))),
         packets = network.GetSaved().Take(3000).Select(ShowPacket),
     });
 }
@@ -49,7 +49,7 @@ Console.WriteLine(JsonSerializer.Serialize(results));
 static object ShowMap(Map map) => new
 {
     devices = map.Devices.OrderBy(d => d.Id, StringComparer.Ordinal).Select(d => new object?[]
-        { d.Id, d.Kind.ToString().ToLowerInvariant(), d.Mac, d.Gateway, d.Label, d.Note, d.Addresses.Take(8), d.Names, d.Sent, d.Received, d.Packets, d.Warning, d.IsLookedUp }),
+        { d.Id, d.Kind.ToString().ToLowerInvariant(), d.Mac, d.Gateway, d.Label, d.Note, d.Addresses.Take(8), d.Names, d.Sent, d.Received, d.Packets, d.Warning, d.IsLookedUp, d.Vlans }),
     links = map.Links.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => new object?[]
         { l.A, l.B, l.Via, l.Bytes, l.Packets, l.Group, l.TopProtocols }),
     hidden = new[] { map.HiddenLocal, map.HiddenRemote },
@@ -60,7 +60,7 @@ static object ShowMap(Map map) => new
 static object ShowRows((List<Row> Rows, bool More) found) => new
 {
     more = found.More,
-    rows = found.Rows.Select(r => new object[] { r.Id, r.Length, r.Source, r.Target, r.SourceAddress, r.TargetAddress, r.Protocol, r.Group, r.Info }),
+    rows = found.Rows.Select(r => new object?[] { r.Id, r.Length, r.Source, r.Target, r.SourceAddress, r.TargetAddress, r.Protocol, r.Group, r.Info, r.Vlan, r.SourceMac, r.TargetMac, r.Payload }),
 };
 
 static object ShowPacket(RawPacket raw)
@@ -69,7 +69,7 @@ static object ShowPacket(RawPacket raw)
     return new object?[]
     {
         p.Source, p.Target, p.TargetShown, p.SourceMac, p.TargetMac, p.SourcePort, p.TargetPort, p.Protocol, p.Info,
-        p.Names.Select(n => new[] { n.Key, n.Name }), p.Reverse.Select(n => new[] { n.Address, n.Name }), p.Size, p.ClearLogin,
+        p.Names.Select(n => new[] { n.Key, n.Name }), p.Reverse.Select(n => new[] { n.Address, n.Name }), p.Size, p.ClearLogin, p.Vlans, p.Payload,
         p.Layers!.Select(l => new object[] { l.Title, l.Fields.Select(f => new[] { f.Name, f.Value }) }),
     };
 }

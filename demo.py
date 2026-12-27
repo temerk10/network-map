@@ -18,8 +18,10 @@ DEVICES = {
     "db-server": ("192.168.10.12", "02:00:5e:00:0a:0c"),
     "office-printer": ("192.168.10.30", "02:00:5e:00:0a:1e"),
     "reception-pc": ("192.168.10.41", "02:00:5e:00:0a:29"),
-    "meeting-room-tv": ("192.168.10.52", "02:00:5e:00:0a:34"),
+    "meeting-room-tv": ("192.168.20.52", "02:00:5e:00:0a:34"),
 }
+MEDIA_ROUTER = ("192.168.20.1", ROUTER[1])           # The same router, in the other VLAN.
+OFFICE_VLAN, MEDIA_VLAN = 10, 20
 VISITOR = ("192.168.10.66", "02:00:5e:00:0a:42")     # A device nobody recognizes.
 SITES = {
     "www.example.com": "198.51.100.20", "mail.example.com": "198.51.100.25",
@@ -44,6 +46,16 @@ def checksum(data):
 
 def ethernet(src_mac, dst_mac, kind, payload):
     return mac_bytes(dst_mac) + mac_bytes(src_mac) + struct.pack("!H", kind) + payload
+
+
+def in_vlan(data):
+    """Tag a packet with the VLAN it is in, as on a switch port that carries them all."""
+    vlan = MEDIA_VLAN if mac_bytes(DEVICES["meeting-room-tv"][1]) in data[:12] else OFFICE_VLAN
+    return data[:12] + struct.pack("!HH", 0x8100, vlan) + data[12:]
+
+
+def router_of(device):
+    return MEDIA_ROUTER if device[0].startswith("192.168.20.") else ROUTER
 
 
 def ip(src, dst, number, payload, dst_mac=None):
@@ -126,8 +138,8 @@ def opening():
     for name, device in DEVICES.items():
         yield udp(device, 68, ("255.255.255.255", "ff:ff:ff:ff:ff:ff"), 67,
                   dhcp_request(device, name))
-        yield arp(device, ROUTER)
-        yield arp(ROUTER, device, reply=True)
+        yield arp(device, router_of(device))
+        yield arp(router_of(device), device, reply=True)
     yield arp(LAPTOP, ROUTER)
     yield arp(ROUTER, LAPTOP, reply=True)
 
@@ -159,8 +171,8 @@ class Conversation:
 def visit(rng, device, name):
     """Look a site up, connect to it and download something."""
     port, number = rng.randint(40000, 60000), rng.randint(1, 65535)
-    yield udp(device, port, ROUTER, 53, dns(name, number=number))
-    yield udp(ROUTER, 53, device, port, dns(name, SITES[name], number))
+    yield udp(device, port, router_of(device), 53, dns(name, number=number))
+    yield udp(router_of(device), 53, device, port, dns(name, SITES[name], number))
     talk = Conversation(rng, device, site(name), 443)
     for data in talk.open():
         yield data
@@ -183,6 +195,38 @@ def talk_on(rng, talk, rounds, most):
     for _ in range(rounds):
         yield talk.send(True, bytes(rng.randint(40, 160)))
         yield talk.send(False, bytes(rng.randint(60, most)))
+
+
+def ask_and_answer(rng, client, server, port, questions):
+    """An unencrypted conversation, so there is something to read in the packets."""
+    talk = Conversation(rng, client, server, port)
+    for data in talk.open():
+        yield data
+    for question, answer in questions:
+        yield talk.send(True, question)
+        yield talk.send(False, answer)
+
+
+def database_questions(rng):
+    for _ in range(6):
+        number = rng.randint(1000, 9999)
+        query = b"SELECT name, stock FROM products WHERE id = %d;\0" % number
+        row = b"Sample product %d" % number, b"%d" % rng.randint(0, 500)
+        fields = b"".join(struct.pack("!I", len(field)) + field for field in row)
+        yield (b"Q" + struct.pack("!I", len(query) + 4) + query,
+               b"D" + struct.pack("!IH", len(fields) + 6, len(row)) + fields)
+
+
+def web_questions():
+    page = b"<h1>Lunch today</h1>\n<p>Tomato soup and fresh bread.</p>\n"
+    yield (b"GET /lunch-menu HTTP/1.1\r\nHost: intranet.example.com\r\nAccept: text/html\r\n\r\n",
+           b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(page)
+           + page)
+
+
+def print_questions():
+    yield (b"\x1b%-12345X@PJL JOB NAME = \"Visitor list\"\r\n@PJL SET COPIES = 2\r\n",
+           b"@PJL USTATUS JOB\r\nSTART\r\nNAME=\"Visitor list\"\r\n")
 
 
 # Staged problems, so the warnings can be seen without a real attack.
@@ -238,9 +282,11 @@ def activity(rng, login):
     if choice < 0.82:
         return exchange(rng, d["reception-pc"], d["file-server"], 445, 8, 1400)
     if choice < 0.92:
-        return exchange(rng, d["web-server"], d["db-server"], 5432, 6, 900)
-    if choice < 0.95:
-        return exchange(rng, d["reception-pc"], d["office-printer"], 9100, 5, 80)
+        return ask_and_answer(rng, d["web-server"], d["db-server"], 5432, database_questions(rng))
+    if choice < 0.94:
+        return ask_and_answer(rng, d["reception-pc"], d["office-printer"], 9100, print_questions())
+    if choice < 0.96:
+        return ask_and_answer(rng, d["reception-pc"], d["web-server"], 80, web_questions())
     if choice < 0.98:
         return iter([ping(LAPTOP, d["db-server"]), ping(d["db-server"], LAPTOP, reply=True)])
     return iter([udp(d["office-printer"], 137, everyone(), 137, bytes(12))])
@@ -250,7 +296,7 @@ def traffic(rng=None):
     """Yield (seconds to wait, packet bytes) for ever."""
     rng = rng or random.Random()
     for data in opening():
-        yield 0.005, data
+        yield 0.005, in_vlan(data)
     login = Conversation(rng, LAPTOP, DEVICES["web-server"], 22)
     running = [login.open()]
     problems = [bad_cable, port_scan, password_guessing]
@@ -266,7 +312,7 @@ def traffic(rng=None):
         if data is None:
             running.remove(current)
         else:
-            yield rng.expovariate(1 / 0.03), data
+            yield rng.expovariate(1 / 0.03), in_vlan(data)
 
 
 def play(add, stopped):

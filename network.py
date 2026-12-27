@@ -4,13 +4,14 @@ import threading
 from collections import Counter, deque
 
 from findings import ADVICE, HIGH, Watcher
-from packets import EVERYONE, GROUP_OF, OTHER, PORTS
+from packets import EVERYONE, GROUP_OF, OTHER, PORTS, Packet
 
 MAX_PACKETS = 200000            # Older packets leave the list, but still count on the map.
 MAX_STORED = 128 * 1024 * 1024
 MAX_ADDRESSES = 5000            # So a port or address scan can't use up the memory.
 MAX_LOCAL = MAX_REMOTE = 12     # How many devices fit on the map on each side.
 MAX_LINKS = 60
+MAX_VLANS = 16                  # For each address, so invented tags can't use up the memory.
 HALF_LIFE = 30.0                # Seconds until old traffic counts half as much.
 
 LOCAL_NETWORKS = [ipaddress.ip_network(n) for n in (
@@ -22,12 +23,13 @@ class Address:
     """Everything seen for one IP address (or one MAC, for traffic without IP)."""
 
     __slots__ = ("text", "mac", "arp", "sent", "received", "packets", "local", "net", "score",
-                 "last")
+                 "last", "vlans")
 
     def __init__(self, text):
         self.text = text
         self.mac = None
         self.arp = False
+        self.vlans = set()
         self.sent = self.received = self.packets = 0
         self.score = self.last = 0.0
         try:
@@ -150,6 +152,8 @@ class Network:
         for address in (source, target):
             address.packets += 1
             address.add_score(p.time, p.length)
+            if len(address.vlans) < MAX_VLANS:
+                address.vlans.update(p.vlans)
         if p.src == p.dst:
             return
         key, way = ((p.src, p.dst), 0) if p.src < p.dst else ((p.dst, p.src), 1)
@@ -232,7 +236,9 @@ class Network:
             if device is None:
                 device = devices[key] = {
                     "id": key, "kind": kind, "addresses": [], "mac": mac, "score": 0.0,
-                    "sent": 0, "received": 0, "packets": 0, "gateway": None}
+                    "sent": 0, "received": 0, "packets": 0, "gateway": None, "vlans": set()}
+            if kind not in ("remote", "everyone"):
+                device["vlans"] |= a.vlans  # Others only show the VLAN of whoever they talk to.
             if kind == "remote" and mac in routers:
                 device["gateway"] = "self" if mac in own_macs else mac
                 device["mac"] = None
@@ -249,12 +255,12 @@ class Network:
         for mac in routers - own_macs:
             devices.setdefault(mac, {
                 "id": mac, "kind": "router", "addresses": [], "mac": mac, "score": 0.0,
-                "sent": 0, "received": 0, "packets": 0, "gateway": None})
+                "sent": 0, "received": 0, "packets": 0, "gateway": None, "vlans": set()})
         # The one this computer uses is there even while it has nothing to do.
         if self.total and used and used not in own_macs and (used in routers or not routers):
             device = devices.setdefault(used, {
                 "id": used, "kind": "router", "addresses": [], "mac": None, "score": 0.0,
-                "sent": 0, "received": 0, "packets": 0, "gateway": None})
+                "sent": 0, "received": 0, "packets": 0, "gateway": None, "vlans": set()})
             device["addresses"] += [t for t in self.router_addresses if t not in belongs]
         for device in devices.values():
             self._label(device)
@@ -338,6 +344,7 @@ class Network:
             device["warning"] = max(
                 (f["level"] == HIGH) + 1 for f in findings if f["device"] == device["id"]
             ) if any(f["device"] == device["id"] for f in findings) else 0
+            device["vlans"] = sorted(device["vlans"])
             device["address_count"] = len(device["addresses"])
             device["addresses"] = device["addresses"][:8]
         return {"devices": list(shown.values()), "links": result, "hidden": hidden,
@@ -363,10 +370,13 @@ class Network:
 
     # The packet list
 
-    def rows(self, words="", device="", peer="", after=0, before=0, limit=300):
-        """The newest matching packets, oldest first, and whether some were left out."""
+    def rows(self, words="", device="", peer="", after=0, before=0, limit=300, way=""):
+        """The newest matching packets, oldest first, and whether some were left out.
+
+        way is "received" or "sent", to leave out what the device does the other way.
+        """
         with self.lock:
-            matches = self._matcher(words, device, peer)
+            matches = self._matcher(words, device, peer, way)
             found, more = [], False
             for p in reversed(self.packets):
                 if p.id <= after:
@@ -377,7 +387,7 @@ class Network:
                     if len(found) == limit:
                         more = True
                         break
-                    found.append(self._row(p))
+                    found.append(self._row(p, bool(device)))
             return found[::-1], more
 
     def _name(self, address):
@@ -392,14 +402,18 @@ class Network:
             return self.names[address][0]
         return self.reverse.get(address) or self.looked_up.get(address) or address
 
-    def _row(self, p):
+    def _row(self, p, inspect=False):
+        """One line of the list. inspect adds what it carries, which takes longer to find out."""
+        full = Packet(p.time, p.link, p.length, p.data, detail=True) if inspect else p
+        src_mac, dst_mac = p.macs
         return {
+            "vlan": p.vlan, "src_mac": src_mac, "dst_mac": dst_mac, "payload": full.payload,
             "id": p.id, "time": round(p.time - self.first_time, 6), "length": p.length,
             "src": self._name(p.src), "dst": self._name(p.dst_shown),
             "src_address": p.src, "dst_address": p.dst_shown,
             "proto": p.proto, "group": p.group, "info": p.info}
 
-    def _matcher(self, words, device, peer):
+    def _matcher(self, words, device, peer, way):
         """Build the filter. Every word must match; a "-" in front means it must not."""
         tests = []
         for word in words.lower().split():
@@ -409,6 +423,8 @@ class Network:
             if word.startswith("port:") and word[5:].isdigit():
                 port = int(word[5:])
                 tests.append((wanted, lambda p, port=port: port in (p.sport, p.dport)))
+            elif word.startswith("vlan:") and word[5:].isdigit():
+                tests.append((wanted, lambda p, vlan=int(word[5:]): vlan in p.vlans))
             else:
                 tests.append((wanted, lambda p, word=word: self._contains(p, word)))
         mine = theirs = None
@@ -422,7 +438,8 @@ class Network:
             if theirs is not None:
                 if not (p.src in mine and p.dst in theirs or p.src in theirs and p.dst in mine):
                     return False
-            elif mine is not None and p.src not in mine and p.dst not in mine:
+            elif mine is not None and not (way != "received" and p.src in mine
+                                           or way != "sent" and p.dst in mine):
                 return False
             return all(test(p) == wanted for wanted, test in tests)
         return matches
@@ -431,12 +448,20 @@ class Network:
         if (word in p.proto.lower() or word in p.src or word in p.dst_shown
                 or word in p.info.lower()):
             return True
+        # Only with a colon, or short words would match by chance.
+        if ":" in word and any(mac and word in mac for mac in p.macs):
+            return True
         return any(word in self._name(key).lower() for key in (p.src, p.dst_shown))
 
     def packet(self, number):
         with self.lock:
             index = number - self.packets[0].id if self.packets else -1
             return self.packets[index] if 0 <= index < len(self.packets) else None
+
+    def inspect(self, p):
+        """The line of a packet in the list, with everything filled in."""
+        with self.lock:
+            return self._row(p, True)
 
     def saved(self):
         with self.lock:

@@ -14,6 +14,7 @@ public sealed class Device
     public string? Gateway;            // The router that leads to an outside address.
     public string Label = "", Note = "";
     public List<string> Addresses = [], Names = [];
+    public SortedSet<int> Vlans = [];
     public bool IsLookedUp;            // The name comes from looking up the address.
     public long Sent, Received, Packets;
     public double Score;
@@ -40,7 +41,11 @@ public sealed record Warning(int Id, bool IsAttack, bool IsSerious, string Title
 public sealed record Map(List<Device> Devices, List<Link> Links, int HiddenLocal, int HiddenRemote, List<Warning> Warnings);
 
 public sealed record Row(long Id, double Time, int Length, string Source, string Target,
-    string SourceAddress, string TargetAddress, string Protocol, string Group, string Info);
+    string SourceAddress, string TargetAddress, string Protocol, string Group, string Info,
+    string Vlan, string? SourceMac, string? TargetMac, string Payload);
+
+/// <summary>Which packets of a chosen device to list.</summary>
+public enum Way { Both, Received, Sent }
 
 /// <summary>
 /// Keeps the packets seen so far, and works out the map of devices from them. The same rules as
@@ -51,6 +56,7 @@ public sealed class Network
     const int MaxPackets = 200_000, MaxAddresses = 5000;
     const long MaxStored = 128L * 1024 * 1024;
     const int MaxOnSide = 12, MaxLinks = 60;
+    const int MaxVlans = 16;           // For each address, so invented tags can't use up the memory.
     const double HalfLife = 30;        // Seconds until old traffic counts half as much.
 
     abstract class Counted
@@ -68,6 +74,7 @@ public sealed class Network
         public readonly string? Net;   // Its /24 or /64 network, or null if it isn't an IP address.
         public string? Mac;
         public bool Arp;
+        public readonly HashSet<int> Vlans = [];
         public long Sent, Received, Packets;
 
         public Address(string text)
@@ -209,6 +216,7 @@ public sealed class Network
         {
             address.Packets++;
             address.AddScore(p.Time, p.Length);
+            if (address.Vlans.Count < MaxVlans) address.Vlans.UnionWith(p.Vlans);
         }
         if (p.Source == p.Target) return;
         var forward = string.CompareOrdinal(p.Source, p.Target) < 0;
@@ -292,6 +300,8 @@ public sealed class Network
             belongs[text] = id;
             if (!devices.TryGetValue(id, out var device))
                 devices[id] = device = new Device { Id = id, Kind = kind, Mac = mac };
+            // Others only show the VLAN of whoever they talk to.
+            if (kind is not (DeviceKind.Remote or DeviceKind.Everyone)) device.Vlans.UnionWith(a.Vlans);
             if (kind == DeviceKind.Remote && isRouter)
             {
                 device.Gateway = isOwnMac ? "self" : mac;
@@ -418,10 +428,11 @@ public sealed class Network
 
     /// <summary>
     /// The newest matching packets, oldest first, and whether some were left out. Every word must
-    /// match; a "-" in front means it must not, and "port:443" means that port.
+    /// match; a "-" in front means it must not, "port:443" means that port and "vlan:10" that VLAN.
+    /// way leaves out what the device does the other way.
     /// </summary>
     public (List<Row> Rows, bool More) GetRows(string words = "", string? device = null, string? peer = null,
-        long after = 0, long before = 0, int limit = 300)
+        long after = 0, long before = 0, int limit = 300, Way way = Way.Both)
     {
         lock (guard)
         {
@@ -430,7 +441,8 @@ public sealed class Network
                 var wanted = !(word[0] == '-' && word.Length > 1);
                 if (!wanted) word = word[1..];
                 int? port = word.StartsWith("port:") && int.TryParse(word[5..], out var number) ? number : null;
-                return (Wanted: wanted, Word: word, Port: port);
+                int? vlan = word.StartsWith("vlan:") && int.TryParse(word[5..], out number) ? number : null;
+                return (Wanted: wanted, Word: word, Port: port, Vlan: vlan);
             }).ToList();
             HashSet<string>? mine = null, theirs = null;
             if (device != null)
@@ -445,10 +457,11 @@ public sealed class Network
                 if (mine != null)
                 {
                     var (from, to) = (mine.Contains(p.Source), mine.Contains(p.Target));
-                    if (theirs == null ? !from && !to : !(from && theirs.Contains(p.Target) || to && theirs.Contains(p.Source)))
+                    if (theirs == null ? !(from && way != Way.Received || to && way != Way.Sent) : !(from && theirs.Contains(p.Target) || to && theirs.Contains(p.Source)))
                         return false;
                 }
-                return tests.All(t => t.Wanted == (t.Port != null ? p.SourcePort == t.Port || p.TargetPort == t.Port : Contains(p, t.Word)));
+                return tests.All(t => t.Wanted == (t.Port != null ? p.SourcePort == t.Port || p.TargetPort == t.Port
+                    : t.Vlan != null ? p.Vlans.Contains(t.Vlan.Value) : Contains(p, t.Word)));
             }
 
             var found = new List<Row>();
@@ -462,19 +475,35 @@ public sealed class Network
                     more = true;
                     break;
                 }
-                found.Add(new Row(p.Id, p.Time - firstTime, p.Length, FindName(p.Source), FindName(p.TargetShown),
-                    p.Source, p.TargetShown, p.Protocol, p.Group, p.Info));
+                found.Add(MakeRow(p, device != null));
             }
             found.Reverse();
             return (found, more);
         }
     }
 
+    /// <summary>One line of the list. inspect adds what it carries, which takes longer to find out.</summary>
+    Row MakeRow(Packet p, bool inspect)
+    {
+        var (source, target) = p.Macs;
+        return new Row(p.Id, p.Time - firstTime, p.Length, FindName(p.Source), FindName(p.TargetShown),
+            p.Source, p.TargetShown, p.Protocol, p.Group, p.Info, p.Vlan, source, target,
+            inspect ? new Packet(p.Time, p.Link, p.Length, p.Data, detail: true).Payload : "");
+    }
+
+    /// <summary>The line of a packet in the list, with everything filled in.</summary>
+    public Row Inspect(Packet p)
+    {
+        lock (guard) return MakeRow(p, true);
+    }
+
     bool Contains(Packet p, string word) =>
         p.Protocol.Contains(word, StringComparison.OrdinalIgnoreCase) || p.Source.Contains(word) || p.TargetShown.Contains(word)
         || p.Info.Contains(word, StringComparison.OrdinalIgnoreCase)
         || FindName(p.Source).Contains(word, StringComparison.OrdinalIgnoreCase)
-        || FindName(p.TargetShown).Contains(word, StringComparison.OrdinalIgnoreCase);
+        || FindName(p.TargetShown).Contains(word, StringComparison.OrdinalIgnoreCase)
+        // Only with a colon, or short words would match by chance.
+        || word.Contains(':') && (p.Macs.Source?.Contains(word) == true || p.Macs.Target?.Contains(word) == true);
 
     /// <summary>The name to show for an address, as on the map.</summary>
     string FindName(string address)

@@ -22,10 +22,12 @@ import test_network_map as tests
 from network import Network
 from packets import Packet
 
-FILTERS = [["", None, None], ["dns -answer", None, None], ["port:443", None, None],
-           ["-port:22 192.168 -", None, None], ["", "self", None],
-           ["", demo.DEVICES["web-server"][1], None],
-           ["", demo.LAPTOP[1], demo.DEVICES["web-server"][1]]]
+FILTERS = [["", None, None, "Both"], ["dns -answer", None, None, "Both"],
+           ["port:443", None, None, "Both"], ["-port:22 192.168 -", None, None, "Both"],
+           ["vlan:20 -arp", None, None, "Both"], ["00:0a:34", None, None, "Both"],
+           ["", "self", None, "Both"], ["", demo.DEVICES["web-server"][1], None, "Received"],
+           ["", demo.DEVICES["db-server"][1], None, "Sent"],
+           ["", demo.LAPTOP[1], demo.DEVICES["web-server"][1], "Both"]]
 
 
 # What the computer knows about its router: nothing, all, only the address, or a silent one.
@@ -84,8 +86,8 @@ def collect():
     cases.append(([(1000 + i / 50, 1, len(d), d) for i, d in enumerate(lookups + frames[:500])],
                   [], 0))
     for _ in ROUTERS:       # Without MACs, as from a capture without Npcap.
-        cases.append(([(1000 + i / 50, 101, len(d) - 14, d[14:]) for i, d in enumerate(frames)
-                       if d[12:14] == b"\x08\0"], demo.OWN_ADDRESSES, 0))
+        cases.append(([(1000 + i / 50, 101, len(d) - 18, d[18:]) for i, d in enumerate(frames)
+                       if d[16:18] == b"\x08\0"], demo.OWN_ADDRESSES, 0))
     for seed in range(4):
         broken = damaged(random.Random(seed), frames[:3000])
         cases.append(([(1000 + i / 50, link, len(d), d) for i, (link, d) in enumerate(broken)],
@@ -105,7 +107,7 @@ def show(path, own, speed, router, mac):
         return {
             "devices": [[d["id"], d["kind"], d["mac"], d["gateway"], d["label"], d["note"],
                          d["addresses"], d["names"], d["sent"], d["received"], d["packets"],
-                         d["warning"], d["looked_up"]] for d in sorted(m["devices"], key=lambda d: d["id"])],
+                         d["warning"], d["looked_up"], d["vlans"]] for d in sorted(m["devices"], key=lambda d: d["id"])],
             "links": [[i["a"], i["b"], i["via"], i["bytes"], i["packets"], i["group"],
                        [name for name, _ in i["protos"]]]
                       for i in sorted(m["links"], key=lambda i: i["a"] + "|" + i["b"])],
@@ -118,15 +120,17 @@ def show(path, own, speed, router, mac):
         p = Packet(*raw, detail=True)
         return [p.src, p.dst, p.dst_shown, p.src_mac, p.dst_mac, p.sport, p.dport, p.proto,
                 p.info, [list(n) for n in p.names], [list(n) for n in p.reverse],
-                p.size, p.clear_login,
+                p.size, p.clear_login, list(p.vlans), p.payload,
                 [[layer["title"], layer["fields"]] for layer in p.layers]]
 
     rows = []
-    for words, device, peer in FILTERS:
-        found, more = network.rows(words, device or "", peer or "")
+    for words, device, peer, way in FILTERS:
+        found, more = network.rows(words, device or "", peer or "",
+                                   way="" if way == "Both" else way.lower())
         rows.append({"more": more, "rows": [
             [r["id"], r["length"], r["src"], r["dst"], r["src_address"], r["dst_address"],
-             r["proto"], r["group"], r["info"]] for r in found]})
+             r["proto"], r["group"], r["info"],
+             r["vlan"], r["src_mac"], r["dst_mac"], r["payload"]] for r in found]})
     return {"error": None, "saved": True, "total": network.total, "bytes": network.total_bytes,
             "maps": [show_map(network.map(by_total)) for by_total in (False, True)],
             "rows": rows, "packets": [show_packet(raw) for raw in network.saved()[:3000]]}

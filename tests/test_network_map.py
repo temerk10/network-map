@@ -15,6 +15,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+import capture
 import demo
 import network_map
 import pcapfile
@@ -69,6 +70,39 @@ class PacketTests(unittest.TestCase):
         p = packet(frame[:12] + b"\x81\x00\x00\x05" + frame[12:], detail=True)
         self.assertEqual((p.proto, p.dst), ("ICMP", demo.ROUTER[0]))
         self.assertIn(["VLAN", "5"], p.layers[1]["fields"])
+
+    def test_vlans_in_vlans_and_priority_only(self):
+        frame = demo.ping(demo.LAPTOP, demo.ROUTER)
+        def tagged(tags):
+            return packet(frame[:12] + bytes.fromhex(tags) + frame[12:])
+        self.assertEqual(tagged("88a80064 8100600a").vlan, "100, 10")
+        self.assertEqual((tagged("8100e000").vlan, tagged("8100e000").proto), ("", "ICMP"))
+
+    def test_payload_in_words(self):
+        def carried(payload, port=9999, make=demo.tcp):
+            return packet(make(demo.LAPTOP, 40000, demo.ROUTER, port, payload=payload), detail=True)
+        def text(p):
+            return dict(p.layers[-1]["fields"]).get("Text")
+        p = carried(b"hello\r\nworld\0")
+        self.assertEqual((p.payload, text(p)), ("Text: hello world", "hello\nworld\u00b7"))
+        self.assertEqual(carried(b"x" * 200).payload, "Text: " + "x" * 100 + "\u2026")
+        self.assertEqual(carried(b"").payload, "Nothing. It only manages the connection.")
+        self.assertEqual(carried(b"", make=demo.udp).payload, "Nothing")
+        self.assertEqual(carried(bytes(50)).payload, "Binary data, not readable as text")
+        for secret in (carried(b"\x17\x03\x03hello", 443), carried(b"hello", 443, demo.udp),
+                       carried(b"hello", 22)):
+            self.assertEqual(secret.payload, "Encrypted. Only the two ends can read it.")
+            self.assertIsNone(text(secret))
+        hello = carried(demo.client_hello("www.example.com"), 443)
+        self.assertEqual(hello.payload, "Sets up or ends encryption")
+        picture = carried(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\n" + bytes(900), 80)
+        self.assertEqual(text(picture), "HTTP/1.1 200 OK\nA: b")
+        login = carried(b"PASS secret1\r\n", 21)
+        self.assertNotIn("secret1", login.payload)
+
+    def test_payload_is_shown_when_the_message_in_it_is_cut_short(self):
+        p = packet(demo.udp(demo.LAPTOP, 40000, demo.ROUTER, 53, b"abc"), detail=True)
+        self.assertEqual((p.payload, p.layers[-1]["title"]), ("DNS message", "Payload"))
 
     def test_address_lookups_are_kept_apart(self):
         def answer(question, name):
@@ -137,7 +171,8 @@ class NetworkTests(unittest.TestCase):
 
     def test_devices_are_recognized(self):
         self.assertEqual(self.devices["me"]["kind"], "self")
-        self.assertEqual(self.devices["Router"]["addresses"], ["192.168.10.1"])
+        self.assertEqual(self.devices["Router"]["addresses"],
+                         ["192.168.10.1", "192.168.20.1"])
         self.assertEqual(self.devices["file-server"]["kind"], "device")
         self.assertEqual(self.devices["www.example.com"]["kind"], "remote")
         self.assertEqual(self.devices["Everyone"]["kind"], "everyone")
@@ -168,6 +203,30 @@ class NetworkTests(unittest.TestCase):
         server = self.devices["db-server"]["id"]
         rows, _ = self.network.rows(device=server, peer="self")
         self.assertEqual({r["proto"] for r in rows}, {"ICMP"})
+
+    def test_what_a_device_receives(self):
+        tv = demo.DEVICES["meeting-room-tv"]
+        both = self.network.rows(device=tv[1], limit=3000)[0]
+        received = self.network.rows(device=tv[1], way="received", limit=3000)[0]
+        sent = self.network.rows(device=tv[1], way="sent", limit=3000)[0]
+        self.assertEqual({(r["dst_mac"], r["vlan"]) for r in received}, {(tv[1], "20")})
+        self.assertEqual({r["src_mac"] for r in sent}, {tv[1]})
+        self.assertEqual(sorted(r["id"] for r in received + sent), [r["id"] for r in both])
+        self.assertTrue(all(r["payload"] for r in received if r["proto"] != "ARP"))
+
+    def test_vlans(self):
+        self.assertEqual(self.devices["file-server"]["vlans"], [10])
+        self.assertEqual(self.devices["Router"]["vlans"], [10, 20])
+        self.assertEqual(self.devices["www.example.com"]["vlans"], [])
+        self.assertEqual({r["vlan"] for r in self.network.rows("vlan:20")[0]}, {"20"})
+        self.assertEqual({r["vlan"] for r in self.network.rows("-vlan:20")[0]}, {"10"})
+        mac = demo.DEVICES["db-server"][1]
+        self.assertTrue(all(mac in (r["src_mac"], r["dst_mac"]) for r in self.network.rows(mac)[0]))
+
+    def test_macs_are_those_of_the_card_that_sent_it(self):
+        frame = demo.arp((demo.ROUTER[0], "02:00:00:00:00:99"), demo.LAPTOP, reply=True)
+        frame = frame[:6] + demo.mac_bytes(demo.LAPTOP[1]) + frame[12:]
+        self.assertEqual(filled([frame]).rows()[0][0]["src_mac"], demo.LAPTOP[1])
 
     def test_paging_reaches_every_packet_once(self):
         seen, before, more = [], 0, True
@@ -537,7 +596,9 @@ class ServerTests(unittest.TestCase):
     def test_packet_details(self):
         answer = json.loads(self.call("/api/packet?id=1").decode())
         self.assertEqual([layer["title"] for layer in answer["layers"]],
-                         ["Ethernet", "IPv4", "UDP", "DHCP"])
+                         ["Ethernet", "VLAN tag", "IPv4", "UDP", "DHCP", "Payload"])
+        self.assertEqual((answer["src_mac"], answer["dst_mac"], answer["vlan"], answer["payload"]),
+                         (demo.DEVICES["file-server"][1], "ff:ff:ff:ff:ff:ff", "10", "DHCP message"))
         self.assertEqual(self.refused("/api/packet?id=9999"), 404)
         self.assertEqual(self.refused("/api/packet?id=x"), 400)
 
@@ -560,9 +621,22 @@ class CaptureTests(unittest.TestCase):
                 only = "port:{} -icmp".format(sock.getsockname()[1])
             rows = wait_for(lambda: source.network.rows(only)[0])
             self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["vlan"], "")
         finally:
             source.helper.stdin.close()
             self.assertEqual(source.helper.wait(5), 0)
+
+
+class VlanTagTests(unittest.TestCase):
+    def test_a_tag_that_was_taken_out_is_put_back(self):
+        def notes(status, tag, kind):
+            return [(capture.SOL_PACKET, capture.PACKET_AUXDATA,
+                     capture.AUXDATA.pack(status, 60, 60, 0, 14, tag, kind))]
+        frame = demo.ping(demo.LAPTOP, demo.ROUTER)
+        self.assertEqual(capture.with_vlan(frame, notes(1, 0, 0)), frame)
+        self.assertEqual(capture.with_vlan(frame, []), frame)
+        self.assertEqual(packet(capture.with_vlan(frame, notes(0x51, 10, 0x8100))).vlan, "10")
+        self.assertEqual(packet(capture.with_vlan(frame, notes(0x11, 10, 0))).vlan, "10")
 
 
 def wait_for(check):

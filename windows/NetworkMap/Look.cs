@@ -33,6 +33,14 @@ public static class Look
 
     public static SolidColorBrush GroupBrush(string group) => IsDark ? Brushes[group].Dark : Brushes[group].Light;
 
+    /// <summary>Whether something is chosen, so the list also shows MACs and what each packet carries.</summary>
+    public static bool IsInspecting { get; set; }
+
+    public static Visibility IfInspecting(string? text) =>
+        IsInspecting && !string.IsNullOrEmpty(text) ? Visibility.Visible : Visibility.Collapsed;
+
+    public static string InfoTip(string info, string payload) => payload == "" ? info : info + "\n" + payload;
+
     static SolidColorBrush Brush(int rgb) => new(Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
 
     public static string Size(double bytes)

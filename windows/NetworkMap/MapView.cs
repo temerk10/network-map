@@ -194,7 +194,7 @@ public sealed partial class MapView : Canvas
         AutomationProperties.SetName(node.Button, string.Join(", ",
             new[] { device.Label, device.Note, device.Warning > 0 ? "has a warning" : "" }.Where(t => t != "")));
         ToolTipService.SetToolTip(node.Button,
-            $"{device.Label}\nSent {Look.Size(device.Sent)}, received {Look.Size(device.Received)}");
+            $"{device.Label}\n{(device.Vlans.Count > 0 ? $"VLAN {string.Join(", ", device.Vlans)}\n" : "")}Sent {Look.Size(device.Sent)}, received {Look.Size(device.Received)}");
     }
 
     /// <summary>Decide where everything goes: your network left, the router in the middle, the rest right.</summary>

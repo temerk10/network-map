@@ -78,6 +78,7 @@ function filterQuery() {
   if (chosen) {
     query.set("device", chosen.device);
     if (chosen.peer) query.set("peer", chosen.peer);
+    else query.set("way", $("way").value);
   }
   return query;
 }
@@ -350,7 +351,7 @@ function updateMap(map, whole) {
 // Tooltips
 
 function deviceTip(data) {
-  return [data.label, data.note, `Sent ${size(data.sent)}, received ${size(data.received)}`];
+  return [data.label, data.note, data.vlans.length && `VLAN ${data.vlans.join(", ")}`, `Sent ${size(data.sent)}, received ${size(data.received)}`];
 }
 
 function linkTip(link) {
@@ -378,11 +379,18 @@ function choose(what, finding = null) {
   const same = finding === null && chosen && what && chosen.device === what.device && chosen.peer === what.peer;
   chosen = same ? null : what;
   packetId = null;
+  $("way").value = finding === null ? "received" : "";  // A warning can be about both ways.
   $("chosen").hidden = !chosen;
   $("chosen").textContent = chosen ? `✕ ${chosen.label}` : "";
+  showWay();
   if (state) updateMap(state.map, state.status.mode === "file");
   showChosen();
   refilter();
+}
+
+function showWay() {
+  $("way-label").hidden = !chosen || Boolean(chosen.peer);
+  $("table").classList.toggle("inspect", Boolean(chosen));
 }
 
 function facts(pairs) {
@@ -425,6 +433,7 @@ function showChosen() {
   box.replaceChildren(el("h2", { textContent: data.label }), facts([
     ["Addresses", data.addresses.join(", ") + (extra > 0 ? ` and ${extra} more` : "")],
     ["MAC", data.mac],
+    ["VLAN", data.vlans.join(", ") || (["device", "self", "router"].includes(data.kind) && "None seen")],
     ["Name from", data.looked_up && "a DNS lookup of the address. It can be the hosting company instead of the site."],
     ["Also seen as", data.names.filter((name) => name !== data.label).join(", ")],
     ["Sent", size(data.sent)], ["Received", size(data.received)],
@@ -502,12 +511,16 @@ $("tab-findings").addEventListener("click", () => openTab("findings"));
 // The packet list
 
 function makeRow(row) {
-  const cell = (text, title = "") => el("td", { textContent: text, title });
+  const cell = (text, title = "", more = "", kind = "") => {
+    const small = el("small", { textContent: more, className: kind });
+    return el("td", { title }, text, ...(more ? [small] : []));
+  };
   const number = (text) => el("td", { textContent: text, className: "number" });
   const line = el("tr", { tabIndex: -1 }, number(row.id), number(row.time.toFixed(3)),
-    cell(row.src, row.src_address), cell(row.dst, row.dst_address),
+    cell(row.src, row.src_address, row.src_mac, "mac"), cell(row.dst, row.dst_address, row.dst_mac, "mac"),
+    number(row.vlan),
     el("td", {}, el("i", { className: row.group }), row.proto),
-    number(row.length), cell(row.info, row.info));
+    number(row.length), cell(row.info, [row.info, row.payload].filter(Boolean).join("\n"), row.payload));
   line.dataset.id = row.id;
   if (row.id === packetId) line.className = "chosen";
   return line;
@@ -524,6 +537,14 @@ function addRows(rows, more, fresh) {
     while (body.rows.length > MAX_ROWS) { body.rows[0].remove(); $("earlier").hidden = false; }
     if (rows.length) $("scroll").scrollTop = $("scroll").scrollHeight;
   }
+}
+
+function showNone() {
+  const { rows } = $("rows");
+  $("none").hidden = rows.length > 0 || !state || !state.total;
+  const way = chosen && !chosen.peer && !$("filter").value && $("way").value;
+  $("none").textContent = way ? `${chosen.label} hasn't ${way} any packets yet. You can pick the other way above.`
+    : "No packets match.";
 }
 
 function refilter() {
@@ -563,8 +584,20 @@ async function showPacket(id) {
   const box = $("details");
   box.replaceChildren(el("h2", { textContent: `Packet ${packet.id}: ${packet.proto}` }),
     el("p", { textContent: packet.info }),
-    facts([["Time", new Date(packet.time * 1000).toLocaleString()], ["Size", `${packet.length} bytes`]]));
-  for (const layer of packet.layers) {
+    facts([
+      ["From", endpoint(packet.src, packet.src_address)], ["From MAC", packet.src_mac || "Not recorded"],
+      ["To", endpoint(packet.dst, packet.dst_address)], ["To MAC", packet.dst_mac || "Not recorded"],
+      ["VLAN", packet.vlan || "None (no tag)"],
+      ["Time", new Date(packet.time * 1000).toLocaleString()], ["Size", `${packet.length} bytes`]]));
+  // What it carries comes first, because that is what most people want to know.
+  const isPayload = (layer) => layer.title === "Payload";
+  for (const layer of packet.layers.filter(isPayload)) {
+    box.append(el("h3", { textContent: "Payload" }), facts(layer.fields.filter(([name]) => name !== "Text")));
+    for (const [name, text] of layer.fields) {
+      if (name === "Text") box.append(el("pre", { className: "text", textContent: text, tabIndex: 0 }));
+    }
+  }
+  for (const layer of packet.layers.filter((other) => !isPayload(other))) {
     box.append(el("h3", { textContent: layer.title }), facts(layer.fields));
   }
   box.append(el("h3", { textContent: "Raw bytes" }), el("pre", { textContent: hexDump(packet.hex) }));
@@ -572,6 +605,10 @@ async function showPacket(id) {
     box.append(el("p", { className: "muted", textContent: `The first ${packet.hex.length / 2} of ${packet.stored} bytes.` }));
   }
   box.scrollTop = 0;
+}
+
+function endpoint(name, address) {
+  return name === address ? name : `${name} (${address})`;
 }
 
 function hexDump(hex) {
@@ -648,12 +685,14 @@ async function update(fresh = false) {
         chosen = null;
         findingId = null;
         $("chosen").hidden = true;
+        showWay();
       }
       state = answer;
       addRows(answer.rows, answer.more, restarted || lastId === 0);
       lastId = answer.last_id;
       updateMap(answer.map, answer.status.mode === "file");
       showStatus();
+      showNone();
       listFindings(answer.map.findings);
       showChosen();
       if (answer.status.error !== update.error) {
@@ -733,6 +772,7 @@ $("file").addEventListener("change", async () => {
 $("chosen").addEventListener("click", () => choose(null));
 let typing;
 $("filter").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(refilter, 200); });
+$("way").addEventListener("change", refilter);
 $("follow").addEventListener("change", () => { if ($("follow").checked) refilter(); });
 
 for (const [group, name] of Object.entries(GROUPS)) {

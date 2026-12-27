@@ -98,6 +98,23 @@ Start-Sleep 1
 Shot "packets"
 Press "Stop"
 WaitFor "stopping" { (Status) -match "^Stopped" }
+
+Write-Host "== The packets of one device"
+$device = $window.FindAll($tree::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+    Where-Object { $_.Current.Name -match "^db-server, " } | Select-Object -First 1
+$device.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+[void](Find $auto::NameProperty "VLAN")
+[void](Find $auto::NameProperty "02:00:5e:00:0a:0c")
+$item = $null
+WaitFor "readable text in a packet" { $script:item = $window.FindAll($tree::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+    Where-Object { $_.Current.Name -match "^Text: Q.*SELECT name" } | Select-Object -Last 1; $script:item }
+Shot "device"
+while ($item.Current.ControlType -ne [System.Windows.Automation.ControlType]::ListItem) { $item = $walker.GetParent($item) }
+$item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+[void](Find $auto::NameProperty "From MAC")
+[void](Find $auto::NameProperty "Payload")
+Start-Sleep 1
+Shot "inspect"
 Write-Host (Status)
 $before = (Status) -replace ".*network\. "
 

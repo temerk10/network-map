@@ -46,17 +46,21 @@
     <div id="packet-view" role="tabpanel" aria-labelledby="tab-packets">
     <div class="bar">
       <label for="filter" class="hidden-label">Filter packets</label>
-      <input id="filter" type="search" placeholder="Filter: dns, 192.168.1.5, port:443, -arp" autocomplete="off" spellcheck="false">
+      <input id="filter" type="search" placeholder="Filter: dns, 192.168.1.5, port:443, vlan:10, -arp" autocomplete="off" spellcheck="false">
       <button id="chosen" hidden title="Show all packets again"></button>
+      <label id="way-label" hidden>Packets it <select id="way">
+        <option value="received">received</option><option value="sent">sent</option><option value="">received or sent</option>
+      </select></label>
       <span class="gap"></span>
       <label><input type="checkbox" id="follow" checked> Follow new packets</label>
     </div>
     <div id="scroll">
       <button id="earlier" hidden>Load earlier packets</button>
-      <table>
-        <thead><tr><th class="number">No.</th><th class="number">Time (s)</th><th>From</th><th>To</th><th>Protocol</th><th class="number">Bytes</th><th>What it does</th></tr></thead>
+      <table id="table">
+        <thead><tr><th class="number">No.</th><th class="number">Time (s)</th><th>From</th><th>To</th><th class="number">VLAN</th><th>Protocol</th><th class="number">Bytes</th><th>What it does</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
+      <p id="none" class="muted" hidden></p>
     </div>
     </div>
   </section>
