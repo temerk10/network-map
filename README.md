@@ -6,6 +6,10 @@ A small network analyzer in the spirit of Wireshark that draws the traffic as a 
 
 *The picture shows the invented sample network that comes with it, with staged problems.*
 
+**What it covers:** Linux networking, packet capture, DNS, DHCP, ARP, VLANs and spotting common attacks.
+
+**How it was built:** I vibe coded this with Claude Code. I decide what the tool should do, and the AI writes most of the code.
+
 There are two packages, on the [Releases page](https://github.com/temerk10/network-map/releases):
 
 | | File | Needs |
