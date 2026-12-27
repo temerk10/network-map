@@ -407,7 +407,7 @@ function showChosen() {
   const box = $("details");
   if (!chosen) {
     box.replaceChildren(el("p", { className: "muted",
-      textContent: "Click a device, a line or a packet to see its details." }));
+      textContent: "Click a device to list every packet it received, with MAC addresses, VLAN and payload. Click a packet to read what it carries, or a line to see what two devices send each other." }));
     return;
   }
   const mine = [...links.values()].filter(({ data }) => (chosen.peer

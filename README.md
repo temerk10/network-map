@@ -39,9 +39,22 @@ Double-click `NetworkMap.exe`. There is nothing to install, and it is a WinUI 3 
 - **Names:** devices and sites are named from the traffic itself (DHCP, DNS and secure connection requests). Outside addresses that are still nameless are looked up with DNS. See below.
 - **Warnings:** points out possible attacks and bottlenecks, says what was seen, and suggests what to do. See below.
 - **Details:** click a device, a line or a packet. A packet shows who sent it, both MAC addresses, its VLAN, what it carries, each layer and its raw bytes.
-- **Packets of one device:** click a device to list every packet it received, each with its MAC addresses, its VLAN and what it carries in plain words. Switch to what it sent above the list.
+- **Packet inspection:** click a device to list every packet it received, with MAC addresses, VLAN and payload. See below.
 - **Filter:** type words such as `dns` or `192.168.1.5`, `port:443` for a port, `vlan:10` for a VLAN, part of a MAC address such as `0a:0c`, or `-arp` to leave something out. Every word has to match.
 - **Capture files:** opens `.pcap` and `.pcapng` files from Wireshark or tcpdump, and saves `.pcapng` files that Wireshark can open.
+
+## Inspecting packets
+
+Click a device on the map. The list below then shows the packets it received, and the menu above the list switches to those it sent, or both. Click a packet to see everything about it.
+
+| | What you see |
+|---|---|
+| **MAC addresses** | The network cards that the packet came from and went to |
+| **VLAN** | The number on the packet's tag, or several if one VLAN is inside another. The device's own details list every VLAN it was seen on. |
+| **Payload** | What the packet carries, in plain words: its text if it is readable, or that it is encrypted, binary or empty |
+| **Layers and raw bytes** | Every part of the packet, for a closer look |
+
+To find packets, filter by VLAN with `vlan:10`, or by part of a MAC address such as `0a:0c`. Encrypted payloads can't be read, and VLANs only show if the packets have a tag. See "Good to know" below.
 
 ## Names from DNS
 

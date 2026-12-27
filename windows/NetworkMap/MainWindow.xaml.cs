@@ -509,7 +509,7 @@ public sealed partial class MainWindow : Window
         }
         else if (choice == null)
         {
-            Add("Click a device, a line or a packet to see its details.", color: Secondary);
+            Add("Click a device to list every packet it received, with MAC addresses, VLAN and payload. Click a packet to read what it carries, or a line to see what two devices send each other.", color: Secondary);
         }
         if (parts.Count == 0 || text.ToString() == detailsShown) return;
         var same = detailsShown.Split('\n')[0] == text.ToString().Split('\n')[0];
