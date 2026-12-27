@@ -1,5 +1,6 @@
 # Tests both versions and builds both packages. On main, it also puts them on the Releases
-# page when the version in windows/NetworkMap/NetworkMap.csproj is a new one.
+# page when the version in windows/NetworkMap/NetworkMap.csproj is a new one. Builds are kept for
+# only 3 days, because they fill the storage that GitHub gives an account.
 name: Packages
 on:
   push:
@@ -27,6 +28,7 @@ jobs:
         with:
           name: linux
           path: out
+          retention-days: 3
 
   windows:
     runs-on: windows-latest
@@ -42,10 +44,12 @@ jobs:
         with:
           name: windows-pictures
           path: shots
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: out/NetworkMap.exe
+          retention-days: 3
 
   release:
     if: github.ref == 'refs/heads/main'

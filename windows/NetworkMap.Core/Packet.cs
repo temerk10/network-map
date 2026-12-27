@@ -26,6 +26,8 @@ public sealed class Packet
     public List<(string Key, string Name)> Names = [];  // Learned from this packet.
     public List<(string Address, string Name)> Reverse = [];  // The same, from someone looking up an address.
     public List<Layer>? Layers;
+    public int[] Vlans = [];             // Outermost first. There is rarely more than one.
+    public string Payload = "";          // What it carries, in words. Only with detail.
 
     // What the checks in Watcher need.
     public bool IsArp, ArpRequest, DhcpServer, TargetIsLocal;
@@ -36,6 +38,12 @@ public sealed class Packet
     public (int Number, bool Reply, string Name)? Dns;
 
     public string Group => Protocols.GroupOf(Protocol);
+
+    public string Vlan => string.Join(", ", Vlans);
+
+    /// <summary>The network cards on the packet itself. In SourceMac, ARP can claim another one.</summary>
+    public (string? Source, string? Target) Macs =>
+        Link == 1 && Data.Length >= 12 ? (Mac(Data.AsSpan(6, 6)), Mac(Data.AsSpan(0, 6))) : (SourceMac, TargetMac);
 
     public Packet(double time, int link, int length, byte[] data, bool detail = false)
     {
@@ -87,15 +95,56 @@ public sealed class Packet
     public static string Clean(ReadOnlySpan<byte> raw)
     {
         var text = new StringBuilder();
-        foreach (var rune in Encoding.UTF8.GetString(raw).EnumerateRunes())
-        {
-            var hidden = Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
-                or UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned
-                or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
-                || Rune.GetUnicodeCategory(rune) == UnicodeCategory.SpaceSeparator && rune.Value != ' ';
-            text.Append(hidden ? "\uFFFD" : rune.ToString());
-        }
+        foreach (var rune in Encoding.UTF8.GetString(raw).EnumerateRunes()) text.Append(IsHidden(rune) ? "\uFFFD" : rune.ToString());
         return text.ToString();
+    }
+
+    static bool IsHidden(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+        or UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned
+        or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+        || Rune.GetUnicodeCategory(rune) == UnicodeCategory.SpaceSeparator && rune.Value != ' ';
+
+    /// <summary>Like Clean, but keeps the lines apart.</summary>
+    static List<string> Readable(ReadOnlySpan<byte> raw) =>
+        [.. Encoding.UTF8.GetString(raw).Replace("\r\n", "\n").Replace('\t', ' ').EnumerateRunes()
+            .Select(r => r.Value == '\n' || !IsHidden(r) && r.Value != 0xFFFD ? r.ToString() : Dot)];
+
+    const string Dot = "\u00B7";
+    const int MaxText = 2000;            // How much of a payload to show as text.
+
+    /// <summary>Say in plain words what a TCP or UDP packet carries, with the text if there is any.</summary>
+    void DescribePayload(ReadOnlySpan<byte> data)
+    {
+        if (Layers == null) return;
+        var text = Readable(Part(data, 0, MaxText));
+        var isWeb = Protocols.IsHttp(data);
+        // Text formats often have a few other bytes around them, such as a length in front.
+        var isText = !data.IsEmpty && text.Count(c => c == Dot) * 5 <= text.Count;
+        if (isWeb && !isText)            // A picture, for example, but what comes before it is text.
+        {
+            var head = Part(data, 0, MaxText);
+            var stop = head.IndexOf("\r\n\r\n"u8);
+            (text, isText) = (Readable(stop < 0 ? head : head[..stop]), true);
+        }
+        var what = "";
+        if (data.IsEmpty) Payload = Flags != null ? "Nothing. It only manages the connection." : "Nothing";
+        else if (Flags != null && data[0] is 20 or 21 or 22 && data.Length > 1 && data[1] == 3)
+            (Payload, isText) = ("Sets up or ends encryption", false);
+        else if (Protocol is "HTTPS" or "TLS" or "QUIC" or "SSH" or "IMAPS" or "POP3S" or "LDAPS" && !isWeb && !data.StartsWith("SSH-"u8))
+            (Payload, isText) = ("Encrypted. Only the two ends can read it.", false);
+        else if (Protocol is "DNS" or "mDNS" or "LLMNR" or "DHCP") (Payload, isText) = (Protocol + " message", false);
+        else if (ClearLogin != null) Payload = "Readable text from a login that isn't encrypted";
+        else if (isText)
+        {
+            var line = string.Join(" ", string.Concat(text).Replace(Dot, " ").Split([' ', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                .EnumerateRunes().Select(r => r.ToString()).ToList();
+            Payload = "Text: " + string.Concat(line.Take(100)) + (line.Count > 100 ? "\u2026" : "");
+            what = "Readable text";
+        }
+        else Payload = "Binary data, not readable as text";
+        var fields = new List<(string, object)> { ("What it is", what == "" ? Payload : what), ("Size", $"{data.Length} bytes") };
+        if (isText) fields.Add(("Text", string.Concat(text)));
+        AddLayer("Payload", [.. fields]);
     }
 
     // Decoding, from the outside in
@@ -110,16 +159,9 @@ public sealed class Packet
                 Source = SourceMac;
                 Target = (data[0] & 1) != 0 ? Everyone : TargetMac;
                 TargetShown = TargetMac;
-                int kind = U16(data, 12), offset = 14;
+                var kind = U16(data, 12);
                 AddLayer("Ethernet", ("From", SourceMac), ("To", TargetMac), ("Type", $"0x{kind:x4}"));
-                while (kind is 0x8100 or 0x88A8)
-                {
-                    int tag = U16(data, offset);
-                    kind = U16(data, offset + 2);
-                    offset += 4;
-                    AddLayer("VLAN tag", ("VLAN", tag & 0xFFF), ("Priority", tag >> 13));
-                }
-                DecodeType(kind, Part(data, offset));
+                DecodeType(kind, data[14..]);
                 break;
             case 113 or 276:  // Linux "any" captures
                 Need(data, Link == 113 ? 16 : 20);
@@ -146,6 +188,14 @@ public sealed class Packet
 
     void DecodeType(int kind, ReadOnlySpan<byte> data)
     {
+        while (kind is 0x8100 or 0x88A8)
+        {
+            var tag = U16(data, 0);
+            kind = U16(data, 2);
+            data = data[4..];
+            if ((tag & 0xFFF) != 0) Vlans = [.. Vlans, tag & 0xFFF];  // 0 means that it only has a priority.
+            AddLayer("VLAN tag", ("VLAN", tag & 0xFFF), ("Priority", tag >> 13));
+        }
         if (kind == 0x0800) DecodeIp4(data);
         else if (kind == 0x86DD) DecodeIp6(data);
         else if (kind == 0x0806) DecodeArp(data);
@@ -269,8 +319,18 @@ public sealed class Packet
             : (flags & 1) != 0 ? "Closes the connection"
             : payload.Length > 0 ? $"{payload.Length} bytes of data" : "Acknowledges data";
         Info += $", {source} \u2192 {target}";
-        if (payload.IsEmpty) return;
+        try
+        {
+            if (!payload.IsEmpty) DecodeTcpData(payload, source, target);
+        }
+        finally                          // Also when that was cut short.
+        {
+            DescribePayload(payload);
+        }
+    }
 
+    void DecodeTcpData(ReadOnlySpan<byte> payload, int source, int target)
+    {
         if (payload[0] == 22 && payload.Length > 1 && payload[1] == 3) DecodeTls(payload);
         else if (Protocols.IsHttp(payload)) DecodeHttp(payload);
         else if (payload.StartsWith("SSH-"u8))
@@ -297,8 +357,15 @@ public sealed class Packet
         if (Protocol == "HTTPS") Protocol = "QUIC";
         Info = $"{payload.Length} bytes of data, {source} \u2192 {target}";
         AddLayer("UDP", ("From port", source), ("To port", target), ("Length", U16(data, 4)));
-        if (Protocol is "DNS" or "mDNS" or "LLMNR") DecodeDns(payload);
-        else if (Protocol == "DHCP") DecodeDhcp(payload);
+        try
+        {
+            if (Protocol is "DNS" or "mDNS" or "LLMNR") DecodeDns(payload);
+            else if (Protocol == "DHCP") DecodeDhcp(payload);
+        }
+        finally
+        {
+            DescribePayload(payload);
+        }
     }
 
     void DecodeTls(ReadOnlySpan<byte> data)

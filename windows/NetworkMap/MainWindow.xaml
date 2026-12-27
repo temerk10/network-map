@@ -99,15 +99,21 @@
                         <ColumnDefinition Width="*" MaxWidth="340" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="Filter" AutomationProperties.Name="Filter packets"
-                             PlaceholderText="Filter: dns, 192.168.1.5, port:443, -arp" TextChanged="OnFilter" />
+                             PlaceholderText="Filter: dns, 192.168.1.5, port:443, vlan:10, -arp" TextChanged="OnFilter" />
                     <Button x:Name="ChosenButton" Grid.Column="1" MaxWidth="280" Visibility="Collapsed" Click="OnClearChoice"
                             ToolTipService.ToolTip="Show all packets again" />
-                    <Button x:Name="EarlierButton" Grid.Column="2" Content="Load earlier" Visibility="Collapsed" Click="OnEarlier" />
-                    <CheckBox x:Name="Follow" Grid.Column="4" MinWidth="0" Content="Follow new packets" IsChecked="True" Click="OnFollow" />
+                    <ComboBox x:Name="WayBox" Grid.Column="2" Visibility="Collapsed" AutomationProperties.Name="Packets that the device received or sent">
+                        <x:String>Received</x:String>
+                        <x:String>Sent</x:String>
+                        <x:String>Received or sent</x:String>
+                    </ComboBox>
+                    <Button x:Name="EarlierButton" Grid.Column="3" Content="Load earlier" Visibility="Collapsed" Click="OnEarlier" />
+                    <CheckBox x:Name="Follow" Grid.Column="5" MinWidth="0" Content="Follow new packets" IsChecked="True" Click="OnFollow" />
                 </Grid>
                 <Grid Grid.Row="1" Padding="16,2,16,4" ColumnSpacing="12"
                       BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
@@ -116,6 +122,7 @@
                         <ColumnDefinition Width="66" />
                         <ColumnDefinition Width="3*" />
                         <ColumnDefinition Width="3*" />
+                        <ColumnDefinition Width="44" />
                         <ColumnDefinition Width="100" />
                         <ColumnDefinition Width="48" />
                         <ColumnDefinition Width="6*" />
@@ -124,9 +131,10 @@
                     <TextBlock Grid.Column="1" Style="{StaticResource Column}" Text="Time (s)" TextAlignment="Right" />
                     <TextBlock Grid.Column="2" Style="{StaticResource Column}" Text="From" />
                     <TextBlock Grid.Column="3" Style="{StaticResource Column}" Text="To" />
-                    <TextBlock Grid.Column="4" Style="{StaticResource Column}" Text="Protocol" />
-                    <TextBlock Grid.Column="5" Style="{StaticResource Column}" Text="Bytes" TextAlignment="Right" />
-                    <TextBlock Grid.Column="6" Style="{StaticResource Column}" Text="What it does" />
+                    <TextBlock Grid.Column="4" Style="{StaticResource Column}" Text="VLAN" TextAlignment="Right" />
+                    <TextBlock Grid.Column="5" Style="{StaticResource Column}" Text="Protocol" />
+                    <TextBlock Grid.Column="6" Style="{StaticResource Column}" Text="Bytes" TextAlignment="Right" />
+                    <TextBlock Grid.Column="7" Style="{StaticResource Column}" Text="What it does" />
                 </Grid>
                 <ListView x:Name="Packets" Grid.Row="2" AutomationProperties.Name="Packets" SelectionChanged="OnPacket"
                           PointerPressed="OnListTouched">
@@ -148,24 +156,40 @@
                                     <ColumnDefinition Width="66" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="44" />
                                     <ColumnDefinition Width="100" />
                                     <ColumnDefinition Width="48" />
                                     <ColumnDefinition Width="6*" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock FontSize="13" Text="{x:Bind Id}" TextAlignment="Right" />
                                 <TextBlock Grid.Column="1" FontSize="13" Text="{x:Bind local:Look.Seconds(Time)}" TextAlignment="Right" />
-                                <TextBlock Grid.Column="2" FontSize="13" Text="{x:Bind Source}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind SourceAddress}" />
-                                <TextBlock Grid.Column="3" FontSize="13" Text="{x:Bind Target}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind TargetAddress}" />
-                                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="7">
+                                <StackPanel Grid.Column="2" ToolTipService.ToolTip="{x:Bind SourceAddress}">
+                                    <TextBlock FontSize="13" Text="{x:Bind Source}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock FontSize="11" FontFamily="Consolas" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind SourceMac}" TextTrimming="CharacterEllipsis"
+                                               Visibility="{x:Bind local:Look.IfInspecting(SourceMac)}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="3" ToolTipService.ToolTip="{x:Bind TargetAddress}">
+                                    <TextBlock FontSize="13" Text="{x:Bind Target}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock FontSize="11" FontFamily="Consolas" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind TargetMac}" TextTrimming="CharacterEllipsis"
+                                               Visibility="{x:Bind local:Look.IfInspecting(TargetMac)}" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="4" FontSize="13" Text="{x:Bind Vlan}" TextAlignment="Right" />
+                                <StackPanel Grid.Column="5" VerticalAlignment="Top" Orientation="Horizontal" Spacing="7">
                                     <Ellipse Width="9" Height="9" Fill="{x:Bind local:Look.GroupBrush(Group)}" />
                                     <TextBlock FontSize="13" Text="{x:Bind Protocol}" />
                                 </StackPanel>
-                                <TextBlock Grid.Column="5" FontSize="13" Text="{x:Bind Length}" TextAlignment="Right" />
-                                <TextBlock Grid.Column="6" FontSize="13" Text="{x:Bind Info}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Info}" />
+                                <TextBlock Grid.Column="6" FontSize="13" Text="{x:Bind Length}" TextAlignment="Right" />
+                                <StackPanel Grid.Column="7" ToolTipService.ToolTip="{x:Bind local:Look.InfoTip(Info, Payload)}">
+                                    <TextBlock FontSize="13" Text="{x:Bind Info}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Payload}" TextTrimming="CharacterEllipsis"
+                                               Visibility="{x:Bind local:Look.IfInspecting(Payload)}" />
+                                </StackPanel>
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+                <TextBlock x:Name="NoPackets" Grid.Row="2" Margin="16,8" Visibility="Collapsed" TextWrapping="Wrap"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </Grid>
 
             <Grid x:Name="WarningsPanel" Grid.Row="1" Visibility="Collapsed">

@@ -43,6 +43,9 @@ ICMP6_TYPES = {1: "Destination unreachable", 2: "Packet too big", 3: "Time excee
                136: "Neighbor advertisement", 143: "Multicast listener report"}
 HTTP_METHODS = (b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ",
                 b"PATCH ", b"CONNECT ", b"HTTP/1.")
+ENCRYPTED = {"HTTPS", "TLS", "QUIC", "SSH", "IMAPS", "POP3S", "LDAPS"}
+EXPLAINED = {"DNS", "mDNS", "LLMNR", "DHCP"}    # Their messages have a layer of their own.
+MAX_TEXT = 2000                 # How much of a payload to show as text.
 
 
 class Packet:
@@ -52,7 +55,8 @@ class Packet:
                  "src_mac", "dst_mac", "sport", "dport", "proto", "info", "names",
                  "reverse",
                  "is_arp", "layers", "flags", "seq", "window", "size", "arp_request",
-                 "arp_target", "dns", "dhcp_server", "clear_login", "dst_local")
+                 "arp_target", "dns", "dhcp_server", "clear_login", "dst_local", "vlans",
+                 "payload")
 
     def __init__(self, when, link, length, data, detail=False):
         self.id = 0
@@ -77,6 +81,8 @@ class Packet:
         self.dhcp_server = False
         self.clear_login = None     # The protocol, when a password was sent unencrypted.
         self.dst_local = False      # Filled in by network.py.
+        self.vlans = ()             # Outermost first. There is rarely more than one.
+        self.payload = ""           # What it carries, in words. Only with detail.
         try:
             _decode_link(self)
         except (IndexError, struct.error, ValueError):
@@ -88,6 +94,17 @@ class Packet:
     @property
     def group(self):
         return GROUP_OF.get(self.proto, OTHER)
+
+    @property
+    def vlan(self):
+        return ", ".join(map(str, self.vlans))
+
+    @property
+    def macs(self):
+        """The network cards on the packet itself. In src_mac, ARP can claim another one."""
+        if self.link == 1 and len(self.data) >= 12:
+            return mac_text(self.data[6:12]), mac_text(self.data[:6])
+        return self.src_mac, self.dst_mac
 
     def layer(self, title, *fields):
         if self.layers is not None:
@@ -102,6 +119,44 @@ def clean(raw):
     """Turn bytes from the network into text that is safe to show."""
     text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
     return "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in text)
+
+
+def readable(raw):
+    """Like clean(), but keeps the lines apart."""
+    text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\t", " ")
+    return "".join(c if c == "\n" or c.isprintable() and c != "\N{REPLACEMENT CHARACTER}"
+                   else "\N{MIDDLE DOT}" for c in text)
+
+
+def _describe_payload(p, data):
+    """Say in plain words what a TCP or UDP packet carries, with the text if there is any."""
+    if p.layers is None:
+        return
+    text = readable(data[:MAX_TEXT])
+    is_web = data.startswith(HTTP_METHODS)
+    # Text formats often have a few other bytes around them, such as a length in front.
+    is_text = bool(data) and text.count("\N{MIDDLE DOT}") * 5 <= len(text)
+    if is_web and not is_text:  # A picture, for example, but what comes before it is text.
+        text, is_text = readable(data[:MAX_TEXT].split(b"\r\n\r\n")[0]), True
+    if not data:
+        p.payload = "Nothing. It only manages the connection." if p.flags is not None else "Nothing"
+    elif p.flags is not None and data[0] in (20, 21, 22) and data[1:2] == b"\x03":
+        p.payload, is_text = "Sets up or ends encryption", False
+    elif p.proto in ENCRYPTED and not is_web and not data.startswith(b"SSH-"):
+        p.payload, is_text = "Encrypted. Only the two ends can read it.", False
+    elif p.proto in EXPLAINED:
+        p.payload, is_text = p.proto + " message", False
+    elif p.clear_login:
+        p.payload = "Readable text from a login that isn't encrypted"
+    elif is_text:
+        line = " ".join(text.replace("\N{MIDDLE DOT}", " ").split())
+        p.payload = "Text: " + (line[:100] + "\N{HORIZONTAL ELLIPSIS}" if len(line) > 100 else line)
+    else:
+        p.payload = "Binary data, not readable as text"
+    fields = [("What it is", "Readable text" if p.payload.startswith("Text: ") else p.payload), ("Size", "{} bytes".format(len(data)))]
+    if is_text:
+        fields.append(("Text", text))
+    p.layer("Payload", *fields)
 
 
 def _need(data, size):
@@ -119,10 +174,6 @@ def _decode_link(p):
         p.dst_shown = p.dst_mac
         kind, offset = struct.unpack_from("!H", data, 12)[0], 14
         p.layer("Ethernet", ("From", p.src_mac), ("To", p.dst_mac), ("Type", "0x%04x" % kind))
-        while kind in (0x8100, 0x88A8):
-            tag, kind = struct.unpack_from("!HH", data, offset)
-            offset += 4
-            p.layer("VLAN tag", ("VLAN", tag & 0xFFF), ("Priority", tag >> 13))
         _decode_type(p, kind, data[offset:])
     elif p.link in (113, 276):  # Linux "any" captures
         if p.link == 113:
@@ -148,6 +199,12 @@ def _decode_link(p):
 
 
 def _decode_type(p, kind, data):
+    while kind in (0x8100, 0x88A8):
+        tag, kind = struct.unpack_from("!HH", data)
+        data = data[4:]
+        if tag & 0xFFF:  # 0 means that it only has a priority.
+            p.vlans += (tag & 0xFFF,)
+        p.layer("VLAN tag", ("VLAN", tag & 0xFFF), ("Priority", tag >> 13))
     if kind == 0x0800:
         _decode_ipv4(p, data)
     elif kind == 0x86DD:
@@ -286,8 +343,14 @@ def _decode_tcp(p, data):
     else:
         p.info = "Acknowledges data"
     p.info += ", {} \u2192 {}".format(p.sport, p.dport)
-    if not payload:
-        return
+    try:
+        if payload:
+            _decode_tcp_data(p, payload)
+    finally:  # Also when that was cut short.
+        _describe_payload(p, payload)
+
+
+def _decode_tcp_data(p, payload):
     if payload[0] == 22 and payload[1:2] == b"\x03":
         _decode_tls(p, payload)
     elif payload.startswith(HTTP_METHODS):
@@ -312,10 +375,13 @@ def _decode_udp(p, data):
         p.proto = "QUIC"
     p.info = "{} bytes of data, {} \u2192 {}".format(len(payload), p.sport, p.dport)
     p.layer("UDP", ("From port", p.sport), ("To port", p.dport), ("Length", length))
-    if p.proto in ("DNS", "mDNS", "LLMNR"):
-        _decode_dns(p, payload)
-    elif p.proto == "DHCP":
-        _decode_dhcp(p, payload)
+    try:
+        if p.proto in ("DNS", "mDNS", "LLMNR"):
+            _decode_dns(p, payload)
+        elif p.proto == "DHCP":
+            _decode_dhcp(p, payload)
+    finally:
+        _describe_payload(p, payload)
 
 
 def _decode_tls(p, data):

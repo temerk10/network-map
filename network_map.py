@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
             fresh = query.get("generation") != str(generation)
             rows, more = network.rows(
                 query.get("filter", ""), query.get("device", ""), query.get("peer", ""),
-                after=0 if fresh else int(query.get("after", 0)))
+                way=query.get("way", ""), after=0 if fresh else int(query.get("after", 0)))
             status = source.status
             drawn = network.map(by_total=status["mode"] == "file")
             if status["mode"] != "sample":  # Its addresses are invented.
@@ -354,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/earlier":
             rows, more = network.rows(
                 query.get("filter", ""), query.get("device", ""), query.get("peer", ""),
-                before=int(query.get("before", 0)))
+                way=query.get("way", ""), before=int(query.get("before", 0)))
             self.reply({"rows": rows, "more": more})
         elif path == "/api/packet":
             packet = network.packet(int(query.get("id", 0)))
@@ -362,9 +362,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.fail("That packet is no longer kept. Only the latest ones are.", 404)
                 return
             full = Packet(packet.time, packet.link, packet.length, packet.data, detail=True)
-            self.reply({"id": packet.id, "time": packet.time, "length": packet.length,
-                        "proto": packet.proto, "info": full.info, "layers": full.layers,
-                        "hex": packet.data[:4096].hex(), "stored": len(packet.data)})
+            self.reply(dict(network.inspect(packet), time=packet.time, info=full.info,
+                            layers=full.layers, hex=packet.data[:4096].hex(),
+                            stored=len(packet.data)))
         elif path == "/api/save":
             out = io.BytesIO()
             pcapfile.write(out, network.saved())

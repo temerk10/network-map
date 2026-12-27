@@ -2,7 +2,7 @@
 
 A small network analyzer in the spirit of Wireshark that draws the traffic as a live map. Each device on your network is on the left, the outside addresses it talks to are on the right, and packets move along the lines between them. It is a separate program, not a version of Wireshark, and it opens and saves the same capture files.
 
-![A map of devices connected through a router to websites, with three warnings listed below](docs/network_map.png)
+![A map of devices connected through a router to websites. A database server is chosen, and the packets it received are listed below with their MAC addresses, VLAN and text](docs/network_map.png)
 
 *The picture shows the invented sample network that comes with it, with staged problems.*
 
@@ -38,9 +38,23 @@ Double-click `NetworkMap.exe`. There is nothing to install, and it is a WinUI 3 
 - **Map:** shows who talks to whom, by way of which router. The router your computer uses is always there, and others appear once they pass traffic on. Thicker lines carry more traffic, and colors show the kind.
 - **Names:** devices and sites are named from the traffic itself (DHCP, DNS and secure connection requests). Outside addresses that are still nameless are looked up with DNS. See below.
 - **Warnings:** points out possible attacks and bottlenecks, says what was seen, and suggests what to do. See below.
-- **Details:** click a device, a line or a packet. A packet shows each layer and its raw bytes.
-- **Filter:** type words such as `dns` or `192.168.1.5`, `port:443` for a port, or `-arp` to leave something out. Every word has to match.
+- **Details:** click a device, a line or a packet. A packet shows who sent it, both MAC addresses, its VLAN, what it carries, each layer and its raw bytes.
+- **Packet inspection:** click a device to list every packet it received, with MAC addresses, VLAN and payload. See below.
+- **Filter:** type words such as `dns` or `192.168.1.5`, `port:443` for a port, `vlan:10` for a VLAN, part of a MAC address such as `0a:0c`, or `-arp` to leave something out. Every word has to match.
 - **Capture files:** opens `.pcap` and `.pcapng` files from Wireshark or tcpdump, and saves `.pcapng` files that Wireshark can open.
+
+## Inspecting packets
+
+Click a device on the map. The list below then shows the packets it received, and the menu above the list switches to those it sent, or both. Click a packet to see everything about it.
+
+| | What you see |
+|---|---|
+| **MAC addresses** | The network cards that the packet came from and went to |
+| **VLAN** | The number on the packet's tag, or several if one VLAN is inside another. The device's own details list every VLAN it was seen on. |
+| **Payload** | What the packet carries, in plain words: its text if it is readable, or that it is encrypted, binary or empty |
+| **Layers and raw bytes** | Every part of the packet, for a closer look |
+
+To find packets, filter by VLAN with `vlan:10`, or by part of a MAC address such as `0a:0c`. Encrypted payloads can't be read, and VLANs only show if the packets have a tag. See "Good to know" below.
 
 ## Names from DNS
 
@@ -96,7 +110,9 @@ On a server without a desktop, connect with `ssh -L 8765:localhost:8765 yourserv
 - Encrypted traffic stays encrypted. You see who talks to whom and how much, not what is said.
 - It keeps the latest 200,000 packets, up to 128 MB. The map draws the 12 busiest on each side.
 - It understands far fewer protocols than Wireshark. For a deep look, save the capture and open it there.
-- VLAN tags may be missing from live captures, because the network card often removes them first.
+- A VLAN only shows if the packets have a tag. Most switch ports remove it, so capture on a trunk port to see all VLANs. On Windows, many network cards remove the tags too. That depends on the card's driver.
+- Text in unencrypted packets is shown as it is, and can include passwords.
+- A router lists the packets that are addressed to the router itself, not those it passes on for others.
 
 ## How it is built
 

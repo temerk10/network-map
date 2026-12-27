@@ -24,10 +24,15 @@ ETH_P_ALL = 3
 SOL_PACKET = 263
 PACKET_ADD_MEMBERSHIP = 1
 PACKET_STATISTICS = 6
+PACKET_AUXDATA = 8
 PACKET_MR_PROMISC = 1
 PACKET_OUTGOING = 4
 SO_RCVBUFFORCE = 33
 MAX_PACKET = 65535
+
+# What the kernel says about a packet: status, lengths, offsets, and the VLAN tag and its type.
+AUXDATA = struct.Struct("=IIIHHHH")
+VLAN_VALID, VLAN_TYPE_VALID = 0x10, 0x40
 
 # Kernel hardware types, and the matching link types used in capture files.
 ETHERNET, LOOPBACK, NO_HEADER, PPP = 1, 772, 65534, 512
@@ -42,6 +47,17 @@ def message(**fields):
     data = json.dumps(fields).encode()
     send(MESSAGE, time.time(), len(data), data)
     sys.stdout.buffer.flush()
+
+
+def with_vlan(data, notes):
+    """Put back the VLAN tag, which the card or the kernel takes out of the packet."""
+    for level, kind, note in notes:
+        if level == SOL_PACKET and kind == PACKET_AUXDATA and len(note) >= AUXDATA.size:
+            status, _, _, _, _, tag, tag_type = AUXDATA.unpack_from(note)
+            if status & VLAN_VALID and len(data) >= 12:
+                tag_type = tag_type if status & VLAN_TYPE_VALID else 0x8100
+                return data[:12] + struct.pack("!HH", tag_type, tag) + data[12:]
+    return data
 
 
 def open_socket(interface):
@@ -66,6 +82,11 @@ def open_socket(interface):
                             struct.pack("iHH8s", index, PACKET_MR_PROMISC, 0, b""))
         except OSError:
             pass
+        if link == LINK_ETHERNET:
+            try:
+                sock.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
+            except OSError:
+                pass  # Then VLAN tags can be missing.
         sock.setblocking(False)
     except OSError:
         sock.close()
@@ -111,10 +132,12 @@ def main():
         if sock and sock in ready:
             try:
                 for _ in range(200):
-                    data, address = sock.recvfrom(MAX_PACKET)
+                    data, notes, _, address = sock.recvmsg(
+                        MAX_PACKET, socket.CMSG_SPACE(AUXDATA.size))
                     # The loopback card shows every packet twice: going out and coming in.
                     if loopback and address[2] == PACKET_OUTGOING:
                         continue
+                    data = with_vlan(data, notes)
                     send(PACKET, time.time(), len(data), data)
             except BlockingIOError:
                 pass

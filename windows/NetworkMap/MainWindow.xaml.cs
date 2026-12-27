@@ -66,6 +66,8 @@ public sealed partial class MainWindow : Window
             timer.Stop();
             source.Dispose();
         };
+        WayBox.SelectedIndex = 0;
+        WayBox.SelectionChanged += (_, _) => Refilter();
         ShowLegend();
         LoadAdapters();
         ShowDetails();
@@ -263,7 +265,8 @@ public sealed partial class MainWindow : Window
             var restarted = now != generation;
             if (restarted) (choice, warningId, packetId) = (null, null, null);
             var (words, device, peer, after, whole) = (Filter.Text, choice?.Device, choice?.Peer, restarted ? 0 : lastId, source.Mode == Mode.File);
-            var (newest, found, latest) = await Task.Run(() => (network.Total, network.GetRows(words, device, peer, after), network.GetMap(whole)));
+            var way = ChosenWay;
+            var (newest, found, latest) = await Task.Run(() => (network.Total, network.GetRows(words, device, peer, after, way: way), network.GetMap(whole)));
             // Start again if something changed in the meantime.
             if (asked != version || now != network.Generation)
             {
@@ -278,7 +281,9 @@ public sealed partial class MainWindow : Window
             }
             map = latest;
             if (source.Mode != Mode.Sample) lookup.Name(latest.Devices);  // Its addresses are invented.
+            Look.IsInspecting = choice != null;
             AddRows(found.Rows, found.More, restarted || after == 0);
+            ShowNoPackets(newest);
             lastId = Math.Max(newest, found.Rows.LastOrDefault()?.Id ?? 0);
             Map.Hint = source.Mode != Mode.Live ? ""
                 : source.IsOnlyLocal ? "This only shows traffic that\nstays inside this computer."
@@ -325,11 +330,23 @@ public sealed partial class MainWindow : Window
         if (found.Count > 0) Packets.ScrollIntoView(rows[^1]);
     }
 
+    /// <summary>Which packets of the chosen device to list. A line on the map always shows both ways.</summary>
+    Way ChosenWay => choice is not { Peer: null } ? Way.Both
+        : WayBox.SelectedIndex switch { 0 => Way.Received, 1 => Way.Sent, _ => Way.Both };
+
+    void ShowNoPackets(long total)
+    {
+        NoPackets.Visibility = rows.Count == 0 && total > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoPackets.Text = choice != null && Filter.Text == "" && ChosenWay != Way.Both
+            ? $"{choice.Label} hasn't {(ChosenWay == Way.Sent ? "sent" : "received")} any packets yet. You can pick the other way above."
+            : "No packets match.";
+    }
+
     async void OnEarlier(object sender, RoutedEventArgs e)
     {
         if (rows.Count == 0) return;
-        var (asked, first, words, device, peer) = (version, rows[0], Filter.Text, choice?.Device, choice?.Peer);
-        var (found, more) = await Task.Run(() => network.GetRows(words, device, peer, before: first.Id));
+        var (asked, first, words, device, peer, way) = (version, rows[0], Filter.Text, choice?.Device, choice?.Peer, ChosenWay);
+        var (found, more) = await Task.Run(() => network.GetRows(words, device, peer, before: first.Id, way: way));
         if (asked != version) return;
         Follow.IsChecked = false;
         for (var i = 0; i < found.Count; i++) rows.Insert(i, found[i]);
@@ -365,6 +382,7 @@ public sealed partial class MainWindow : Window
     {
         (choice, warningId, packetId) = (picked, warning, null);
         Packets.SelectedItem = null;
+        WayBox.SelectedIndex = warning == null ? 0 : 2;  // A warning can be about both ways.
         ShowChoice();
         if (map != null) Map.Update(map, choice, source.Mode == Mode.File);
         ShowDetails();
@@ -374,6 +392,7 @@ public sealed partial class MainWindow : Window
     void ShowChoice()
     {
         ChosenButton.Visibility = choice == null ? Visibility.Collapsed : Visibility.Visible;
+        WayBox.Visibility = choice is { Peer: null } ? Visibility.Visible : Visibility.Collapsed;
         ChosenButton.Content = choice == null ? null : new TextBlock { Text = "\u2715 " + choice.Label, TextTrimming = TextTrimming.CharacterEllipsis };
         AutomationProperties.SetName(ChosenButton, choice == null ? "" : $"Only {choice.Label}. Show all packets again");
     }
@@ -490,7 +509,7 @@ public sealed partial class MainWindow : Window
         }
         else if (choice == null)
         {
-            Add("Click a device, a line or a packet to see its details.", color: Secondary);
+            Add("Click a device to list every packet it received, with MAC addresses, VLAN and payload. Click a packet to read what it carries, or a line to see what two devices send each other.", color: Secondary);
         }
         if (parts.Count == 0 || text.ToString() == detailsShown) return;
         var same = detailsShown.Split('\n')[0] == text.ToString().Split('\n')[0];
@@ -509,6 +528,8 @@ public sealed partial class MainWindow : Window
         facts([
             ("Addresses", string.Join(", ", device.Addresses.Take(8)) + (extra > 0 ? $" and {extra} more" : "")),
             ("MAC", device.Mac),
+            ("VLAN", device.Vlans.Count > 0 ? string.Join(", ", device.Vlans)
+                : device.Kind is DeviceKind.Remote or DeviceKind.Everyone ? null : "None seen"),
             ("Name from", device.IsLookedUp ? "a DNS lookup of the address. It can be the hosting company instead of the site." : null),
             ("Also seen as", string.Join(", ", device.Names.Where(n => n != device.Label))),
             ("Sent", Look.Size(device.Sent)),
@@ -538,8 +559,21 @@ public sealed partial class MainWindow : Window
         var full = new Packet(packet.Time, packet.Link, packet.Length, packet.Data, detail: true);
         add($"Packet {id}: {packet.Protocol}", "SubtitleTextBlockStyle");
         add(full.Info);
-        facts([("Time", DateTime.UnixEpoch.AddSeconds(packet.Time).ToLocalTime().ToString("G")), ("Size", $"{packet.Length} bytes")]);
-        foreach (var layer in full.Layers!)
+        var row = network.Inspect(packet);
+        static string Endpoint(string name, string address) => name == address ? name : $"{name} ({address})";
+        facts([
+            ("From", Endpoint(row.Source, row.SourceAddress)), ("From MAC", row.SourceMac ?? "Not recorded"),
+            ("To", Endpoint(row.Target, row.TargetAddress)), ("To MAC", row.TargetMac ?? "Not recorded"),
+            ("VLAN", row.Vlan == "" ? "None (no tag)" : row.Vlan),
+            ("Time", DateTime.UnixEpoch.AddSeconds(packet.Time).ToLocalTime().ToString("G")), ("Size", $"{packet.Length} bytes")]);
+        // What it carries comes first, because that is what most people want to know.
+        foreach (var layer in full.Layers!.Where(l => l.Title == "Payload"))
+        {
+            add(layer.Title, "BodyStrongTextBlockStyle");
+            facts(layer.Fields.Where(f => f.Name != "Text").Select(f => (f.Name, (string?)f.Value)));
+            foreach (var (name, value) in layer.Fields) if (name == "Text") add(value);
+        }
+        foreach (var layer in full.Layers!.Where(l => l.Title != "Payload"))
         {
             add(layer.Title, "BodyStrongTextBlockStyle");
             facts(layer.Fields.Select(f => (f.Name, (string?)f.Value)));
